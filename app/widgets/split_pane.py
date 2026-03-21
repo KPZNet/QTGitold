@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 from pathlib import Path
 import shutil
 import subprocess
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QFrame,
     QHeaderView,
@@ -194,6 +196,165 @@ class CommitFilesPanel(QFrame):
         self.file_double_clicked.emit(file_path)
 
 
+class CommitHistogramPanel(QFrame):
+    """Panel displaying a histogram of commits over the last 30 days."""
+
+    def __init__(self, title: str) -> None:
+        super().__init__()
+        self.setFrameShape(QFrame.Shape.StyledPanel)
+        self._title_label = QLabel(title, self)
+        self._histogram_widget = CommitHistogramWidget(self)
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(self._title_label)
+        layout.addWidget(self._histogram_widget)
+
+        self.show_empty("No commit data")
+
+    def show_histogram(self, commits_by_date: dict[str, int]) -> None:
+        """Update histogram with commit data. Dict maps YYYY-MM-DD to commit count."""
+        self._histogram_widget.set_data(commits_by_date)
+
+    def show_empty(self, message: str) -> None:
+        """Show empty state message."""
+        self._histogram_widget.set_data({})
+
+
+class CommitHistogramWidget(QWidget):
+    """Custom widget to render a commit histogram."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._commits_by_date: dict[str, int] = {}
+        self._empty_message = "No commit data"
+        self.setMinimumHeight(100)
+
+    def set_data(self, commits_by_date: dict[str, int]) -> None:
+        """Set commit data and trigger repaint. Dict maps YYYY-MM-DD to count."""
+        self._commits_by_date = commits_by_date
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        """Render the histogram."""
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        width = self.width()
+        height = self.height()
+
+        if not self._commits_by_date:
+            # Draw empty state
+            painter.drawText(
+                10, height // 2,
+                width - 20, height // 2,
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                "No commits in selected range"
+            )
+            painter.end()
+            return
+
+        # Calculate 30-day range (today back 29 days = 30 days total)
+        today = datetime.now().date()
+        dates_range = [today - timedelta(days=i) for i in range(29, -1, -1)]
+
+        # Get max commits in a single day for scaling
+        max_commits = max(self._commits_by_date.values()) if self._commits_by_date else 1
+        if max_commits == 0:
+            max_commits = 1
+
+        # Margins and dimensions
+        margin_left = 30
+        margin_right = 10
+        margin_top = 10
+        margin_bottom = 30
+
+        chart_width = width - margin_left - margin_right
+        chart_height = height - margin_top - margin_bottom
+
+        # Bar dimensions
+        num_days = len(dates_range)
+        bar_width = max(1, chart_width // num_days)
+        spacing = 1
+
+        # Draw bars for each day
+        for idx, date in enumerate(dates_range):
+            date_str = date.strftime("%Y-%m-%d")
+            count = self._commits_by_date.get(date_str, 0)
+
+            if count > 0:
+                # Calculate bar height
+                bar_height = (count / max_commits) * chart_height
+
+                # Calculate position
+                x = margin_left + (idx * (bar_width + spacing))
+                y = margin_top + (chart_height - bar_height)
+
+                # Draw bar
+                painter.fillRect(
+                    int(x), int(y),
+                    int(bar_width - spacing), int(bar_height),
+                    QColor(70, 130, 180)  # Steel blue
+                )
+
+                # Draw bar border
+                painter.setPen(QPen(QColor(40, 80, 130), 0.5))
+                painter.drawRect(
+                    int(x), int(y),
+                    int(bar_width - spacing), int(bar_height)
+                )
+
+        # Draw axes
+        painter.setPen(QPen(QColor(128, 128, 128), 1))
+        # X-axis
+        painter.drawLine(
+            margin_left, margin_top + chart_height,
+            margin_left + chart_width, margin_top + chart_height
+        )
+        # Y-axis
+        painter.drawLine(
+            margin_left, margin_top,
+            margin_left, margin_top + chart_height
+        )
+
+        # Draw Y-axis labels (0, max_commits)
+        painter.setPen(QPen(QColor(32, 32, 32), 1))
+        label_font = painter.font()
+        label_font.setPointSize(9)
+        painter.setFont(label_font)
+
+        # Bottom label (0)
+        painter.drawText(
+            2, margin_top + chart_height - 8,
+            24, 16,
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "0"
+        )
+        # Top label (max_commits)
+        painter.drawText(
+            2, margin_top - 8,
+            24, 16,
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, str(int(max_commits))
+        )
+
+        # Draw month labels at bottom (every ~7 days or so)
+        painter.setPen(QPen(QColor(32, 32, 32), 1))
+        date_font = painter.font()
+        date_font.setPointSize(8)
+        painter.setFont(date_font)
+        for idx in range(0, num_days, 7):
+            if idx < len(dates_range):
+                date = dates_range[idx]
+                label = date.strftime("%m-%d")
+                x = margin_left + (idx * (bar_width + spacing))
+                painter.drawText(
+                    int(x), height - 22,
+                    int(bar_width * 2), 18,
+                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop,
+                    label
+                )
+
+        painter.end()
+
+
 class RightSplitPane(QSplitter):
     file_double_clicked = Signal(str, str)  # (commit_sha, file_path)
 
@@ -202,6 +363,7 @@ class RightSplitPane(QSplitter):
         self._summary_panel = InfoPanel("Details")
         self._commits_panel = CommitListPanel("Recent Commits (Last 30)")
         self._commit_files_panel = CommitFilesPanel("Files In Selected Commit")
+        self._commit_histogram_panel = CommitHistogramPanel("Commit Histogram (Last 30 Days)")
         self._latest_result: RepoScanResult | None = None
         self._selected_repository_path: Path | None = None
         self._selected_context_label = ""
@@ -213,14 +375,17 @@ class RightSplitPane(QSplitter):
         self.addWidget(self._summary_panel)
         self.addWidget(self._commits_panel)
         self.addWidget(self._commit_files_panel)
+        self.addWidget(self._commit_histogram_panel)
         self.setCollapsible(0, False)
         self.setCollapsible(1, False)
         self.setCollapsible(2, False)
-        self.setSizes([360, 250, 190])
+        self.setCollapsible(3, False)
+        self.setSizes([360, 250, 190, 150])
 
         self._summary_panel.set_body("Choose a directory from the toolbar to begin.")
         self._commits_panel.show_commits([], COMMIT_LIST_EMPTY_TEXT)
         self._commit_files_panel.show_files([], COMMIT_FILES_EMPTY_TEXT)
+        self._commit_histogram_panel.show_empty("No commit data")
 
     def update_context(self, directory: Path, result: RepoScanResult) -> None:
         self._latest_result = result
@@ -255,6 +420,7 @@ class RightSplitPane(QSplitter):
         self._show_top_only(f"{summary_text}\n\n{details_text}")
         self._commits_panel.show_commits([], COMMIT_LIST_EMPTY_TEXT)
         self._commit_files_panel.show_files([], COMMIT_FILES_EMPTY_TEXT)
+        self._commit_histogram_panel.show_empty("No commit data")
         self._selected_repository_path = None
         self._selected_context_label = ""
 
@@ -268,6 +434,7 @@ class RightSplitPane(QSplitter):
                 self._show_repo_overview(self._latest_result)
             self._commits_panel.show_commits([], COMMIT_LIST_EMPTY_TEXT)
             self._commit_files_panel.show_files([], COMMIT_FILES_EMPTY_TEXT)
+            self._commit_histogram_panel.show_empty("No commit data")
             self._selected_repository_path = None
             self._selected_context_label = ""
             return
@@ -280,6 +447,8 @@ class RightSplitPane(QSplitter):
             self._selected_context_label = context_label
             self._commit_files_panel.show_files([], COMMIT_FILES_EMPTY_TEXT)
             self._commits_panel.show_commits(commits, context_label)
+            commits_by_date = self._commit_frequency_data(repository.path, "HEAD")
+            self._commit_histogram_panel.show_histogram(commits_by_date)
             return
 
         self._show_top_only(self._build_branch_details(repository, branch))
@@ -289,11 +458,14 @@ class RightSplitPane(QSplitter):
         self._selected_context_label = context_label
         self._commit_files_panel.show_files([], COMMIT_FILES_EMPTY_TEXT)
         self._commits_panel.show_commits(commits, context_label)
+        commits_by_date = self._commit_frequency_data(repository.path, branch.name)
+        self._commit_histogram_panel.show_histogram(commits_by_date)
 
     def _handle_commit_selected(self, commit_sha: str) -> None:
         self._selected_commit_sha = commit_sha
         if self._selected_repository_path is None:
             self._commit_files_panel.show_files([], COMMIT_FILES_EMPTY_TEXT)
+            self._commit_histogram_panel.show_empty("No commit data")
             return
 
         commit_files = self._commit_file_rows(self._selected_repository_path, commit_sha)
@@ -303,6 +475,10 @@ class RightSplitPane(QSplitter):
             return
 
         self._commit_files_panel.show_files(commit_files, context_text)
+
+        # Update histogram panel with commit frequency data
+        commits_by_date = self._commit_frequency_data(self._selected_repository_path, commit_sha)
+        self._commit_histogram_panel.show_histogram(commits_by_date)
 
     def _handle_file_double_clicked(self, file_path: str) -> None:
         """Handle file double-click and emit signal to parent."""
@@ -781,6 +957,30 @@ class RightSplitPane(QSplitter):
             return numstat_rows[idx]
 
         return "-", "-", "-"
+
+    def _commit_frequency_data(self, repository_path: Path, refspec: str) -> dict[str, int]:
+        """Get commit counts per day for the last 30 days.
+
+        Returns a dict mapping YYYY-MM-DD to commit count.
+        """
+        output = self._run_git_command(
+            repository_path,
+            "log",
+            "--since=30 days ago",
+            "--date=short",
+            "--pretty=format:%ad",
+            refspec,
+        )
+        if output is None:
+            return {}
+
+        commits_by_date: dict[str, int] = {}
+        for date_str in output.splitlines():
+            date_str = date_str.strip()
+            if date_str:
+                commits_by_date[date_str] = commits_by_date.get(date_str, 0) + 1
+
+        return commits_by_date
 
     def _run_git_command(self, repository_path: Path, *args: str) -> str | None:
         if shutil.which("git") is None:
