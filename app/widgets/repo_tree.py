@@ -55,7 +55,7 @@ class RepoTreeWidget(QWidget):
         self._active_branch_ahead_icon = self._create_up_arrow_icon("#1565c0")  # Blue up arrow
         self._active_branch_diverged_icon = self._create_both_arrows_icon("#1565c0", "#c62828")  # Both arrows
         self._active_branch_unknown_icon = self._create_circle_icon("#616161")  # Gray circle
-        self._local_branch_icon = self._create_circle_icon("#000000")
+        self._local_branch_icon = self._create_circle_icon("#bdbdbd")  # Light gray circle
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
