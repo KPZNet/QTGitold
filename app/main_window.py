@@ -80,6 +80,8 @@ class MainWindow(QMainWindow):
         self._restore_window_state()
         self._refresh_recent_menu()
         self._scan_directory(self._current_directory, remember_directory=False)
+        # Trigger a full refresh on startup so sync status reflects current remote state
+        self._refresh_repositories()
 
     def _build_toolbar(self) -> None:
         toolbar = self.addToolBar("Main")
