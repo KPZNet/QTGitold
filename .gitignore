@@ -1,6 +1,10 @@
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]
+*.pyc
+*.pyo
+*.pyd
+*.pyc.*
 *$py.class
 
 # C extensions
@@ -76,10 +80,5 @@ Thumbs.db
 
 # Local app data / logs
 *.log
-
-# Pycharm
-*.pyc
-__pycache__/
-_pychache_/
 
 
