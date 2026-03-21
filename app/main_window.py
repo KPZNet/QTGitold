@@ -20,6 +20,7 @@ from app.services.repo_scanner import (
     GitBranch,
     GitRepository,
     PullResult,
+    RepoScanResult,
     checkout_branch,
     find_git_repositories,
     pull_repository,
@@ -65,6 +66,9 @@ class MainWindow(QMainWindow):
         self._refresh_signals.scan_complete.connect(self._on_scan_complete)
         self._repo_tree.selection_changed.connect(self._handle_tree_selection)
         self._repo_tree.branch_double_clicked.connect(self._handle_branch_double_click)
+        self._repo_tree.select_all_branches_requested.connect(
+            self._handle_select_all_branches
+        )
 
         self.setWindowTitle("QTGit")
         self.resize(1280, 780)
@@ -258,6 +262,68 @@ class MainWindow(QMainWindow):
             "Branch Switch Failed",
             f"Could not switch to branch '{branch.name}' in {repository.path}.\n\n{error}",
         )
+
+    def _handle_select_all_branches(
+        self,
+        repository: GitRepository | None,
+        branch: GitBranch | None,
+    ) -> None:
+        if repository is None or branch is None:
+            return
+
+        target_branch = branch.name
+        matching_repositories = 0
+        switched_count = 0
+        already_active_count = 0
+        failures: list[str] = []
+
+        self.statusBar().showMessage(f"Switching all repositories to {target_branch}...")
+
+        for candidate_repo in self._latest_repositories:
+            matching_branch = next(
+                (candidate for candidate in candidate_repo.local_branches if candidate.name == target_branch),
+                None,
+            )
+            if matching_branch is None:
+                continue
+
+            matching_repositories += 1
+            if matching_branch.is_current:
+                already_active_count += 1
+                continue
+
+            result = checkout_branch(candidate_repo, target_branch)
+            if result.success:
+                switched_count += 1
+                continue
+
+            error = result.error or result.output or "Unknown checkout error"
+            failures.append(
+                f"{candidate_repo.name} ({candidate_repo.path}): {error}"
+            )
+
+        if matching_repositories == 0:
+            self.statusBar().showMessage(
+                f"No repositories contain branch '{target_branch}'."
+            )
+            return
+
+        if failures:
+            self.statusBar().showMessage(
+                f"Select All Branches complete: {switched_count} switched, {already_active_count} already active, {len(failures)} failed."
+            )
+            QMessageBox.warning(
+                self,
+                "Select All Branches - Some Checkouts Failed",
+                "Could not switch one or more repositories:\n\n" + "\n".join(failures),
+            )
+        else:
+            self.statusBar().showMessage(
+                f"Select All Branches complete: {switched_count} switched, {already_active_count} already active."
+            )
+
+        if switched_count > 0 or failures:
+            self._scan_directory(self._current_directory, remember_directory=False)
 
     def _pull_all(self) -> None:
         if not self._latest_repositories:

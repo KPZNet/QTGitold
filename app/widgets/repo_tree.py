@@ -14,7 +14,7 @@ from PySide6.QtGui import (
     QStandardItem,
     QStandardItemModel,
 )
-from PySide6.QtWidgets import QStyle, QTreeView, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QMenu, QStyle, QTreeView, QVBoxLayout, QWidget
 
 from app.services.repo_scanner import GitBranch, GitRepository
 
@@ -28,6 +28,7 @@ PULL_STATUS_ROLE = Qt.ItemDataRole.UserRole + 4
 class RepoTreeWidget(QWidget):
     selection_changed = Signal(object, object)
     branch_double_clicked = Signal(object, object)
+    select_all_branches_requested = Signal(object, object)
 
     def __init__(self) -> None:
         super().__init__()
@@ -42,8 +43,10 @@ class RepoTreeWidget(QWidget):
         self._tree.setUniformRowHeights(True)
         self._tree.setAlternatingRowColors(False)
         self._tree.setMinimumWidth(260)
+        self._tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._tree.selectionModel().currentChanged.connect(self._handle_current_changed)
         self._tree.doubleClicked.connect(self._handle_double_clicked)
+        self._tree.customContextMenuRequested.connect(self._show_context_menu)
 
         self._repo_icon = self.style().standardIcon(QStyle.StandardPixmap.SP_DirIcon)
         self._active_branch_in_sync_icon = self._create_circle_icon("#2e7d32")
@@ -241,6 +244,30 @@ class RepoTreeWidget(QWidget):
             item.data(REPOSITORY_ROLE),
             item.data(BRANCH_ROLE),
         )
+
+    def _show_context_menu(self, position) -> None:
+        index = self._tree.indexAt(position)
+        if not index.isValid():
+            return
+
+        item = self._model.itemFromIndex(index)
+        if item.data(ITEM_KIND_ROLE) != "branch":
+            return
+
+        repository: GitRepository | None = item.data(REPOSITORY_ROLE)
+        branch: GitBranch | None = item.data(BRANCH_ROLE)
+        if repository is None or branch is None:
+            return
+
+        menu = QMenu(self)
+        action = menu.addAction("Select All Branches")
+        action.triggered.connect(
+            lambda checked=False, repo=repository, selected_branch=branch: self.select_all_branches_requested.emit(
+                repo,
+                selected_branch,
+            )
+        )
+        menu.exec(self._tree.viewport().mapToGlobal(position))
 
     def _branch_icon(self, branch: GitBranch):
         if branch.is_current:
