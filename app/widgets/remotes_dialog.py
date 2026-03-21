@@ -44,18 +44,18 @@ class RemotesDialog(QDialog):
 
         # Table for remote branches
         self._table = QTableWidget(self)
-        self._table.setColumnCount(4)
+        self._table.setColumnCount(3)
         self._table.setHorizontalHeaderLabels([
-            "Branch",
             "Commit Date",
+            "Branch",
             "Author",
-            "Subject",
         ])
         self._table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self._table.setAlternatingRowColors(False)
         self._table.horizontalHeader().setStretchLastSection(True)
-        self._table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        self._table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self._table.cellDoubleClicked.connect(lambda _row, _col: self._on_checkout_clicked())
         layout.addWidget(self._table)
 
         # Buttons
@@ -90,25 +90,20 @@ class RemotesDialog(QDialog):
         self._table.setRowCount(len(self._remote_branches))
 
         for row, remote_branch in enumerate(self._remote_branches):
-            # Branch name (remote/branch format)
-            branch_item = QTableWidgetItem(remote_branch.name)
-            branch_item.setFlags(branch_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-            self._table.setItem(row, 0, branch_item)
-
             # Commit date
             date_item = QTableWidgetItem(remote_branch.commit_date or "")
             date_item.setFlags(date_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-            self._table.setItem(row, 1, date_item)
+            self._table.setItem(row, 0, date_item)
+
+            # Branch name (remote/branch format)
+            branch_item = QTableWidgetItem(remote_branch.name)
+            branch_item.setFlags(branch_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            self._table.setItem(row, 1, branch_item)
 
             # Author
             author_item = QTableWidgetItem(remote_branch.author or "")
             author_item.setFlags(author_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
             self._table.setItem(row, 2, author_item)
-
-            # Commit subject
-            subject_item = QTableWidgetItem(remote_branch.commit_subject or "")
-            subject_item.setFlags(subject_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-            self._table.setItem(row, 3, subject_item)
 
         # Auto-resize columns to fit content
         for col in range(self._table.columnCount() - 1):
