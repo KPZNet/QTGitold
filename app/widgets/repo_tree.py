@@ -35,6 +35,7 @@ class RepoTreeWidget(QWidget):
         self._model = QStandardItemModel(self)
         self._model.setHorizontalHeaderLabels(["Git Repositories"])
         self._root_directory: Path | None = None
+        self._dimmed_icon_cache: dict[tuple[int, float], QIcon] = {}
 
         self._tree = QTreeView(self)
         self._tree.setModel(self._model)
@@ -98,8 +99,9 @@ class RepoTreeWidget(QWidget):
             empty_item.setData("placeholder", ITEM_KIND_ROLE)
             repo_item.appendRow(empty_item)
         else:
+            repo_branch_icon = self._repository_branch_icon(repository)
             for branch in repository.local_branches:
-                repo_item.appendRow(self._build_branch_item(branch, repository))
+                repo_item.appendRow(self._build_branch_item(branch, repository, repo_branch_icon))
 
         # Insert at the correct alphabetical position.
         key = (repository.name.lower(), str(repository.path).lower())
@@ -174,8 +176,9 @@ class RepoTreeWidget(QWidget):
                 empty_item.setData("placeholder", ITEM_KIND_ROLE)
                 repo_item.appendRow(empty_item)
             else:
+                repo_branch_icon = self._repository_branch_icon(repository)
                 for branch in repository.local_branches:
-                    repo_item.appendRow(self._build_branch_item(branch, repository))
+                    repo_item.appendRow(self._build_branch_item(branch, repository, repo_branch_icon))
 
             self._model.appendRow(repo_item)
 
@@ -190,7 +193,12 @@ class RepoTreeWidget(QWidget):
         item.setData("placeholder", ITEM_KIND_ROLE)
         self._model.appendRow(item)
 
-    def _build_branch_item(self, branch: GitBranch, repository: GitRepository) -> QStandardItem:
+    def _build_branch_item(
+        self,
+        branch: GitBranch,
+        repository: GitRepository,
+        icon: QIcon,
+    ) -> QStandardItem:
         branch_label = branch.name
         if branch.is_current:
             branch_label = f"{branch_label} [active]"
@@ -201,7 +209,7 @@ class RepoTreeWidget(QWidget):
         item.setData("branch", ITEM_KIND_ROLE)
         item.setData(repository, REPOSITORY_ROLE)
         item.setData(branch, BRANCH_ROLE)
-        item.setIcon(self._branch_icon(branch))
+        item.setIcon(icon if branch.is_current else self._cached_icon_with_opacity(icon, 0.5))
 
         if branch.is_current:
             font = QFont(item.font())
@@ -270,23 +278,53 @@ class RepoTreeWidget(QWidget):
         )
         menu.exec(self._tree.viewport().mapToGlobal(position))
 
-    def _branch_icon(self, branch: GitBranch):
-        if branch.is_current:
-            if branch.sync_status == "in_sync":
-                return self._active_branch_in_sync_icon
+    def _branch_icon(self, sync_status: str | None) -> QIcon:
+        if sync_status == "in_sync":
+            return self._active_branch_in_sync_icon
 
-            if branch.sync_status == "behind":
-                return self._active_branch_behind_icon
+        if sync_status == "behind":
+            return self._active_branch_behind_icon
 
-            if branch.sync_status == "ahead":
-                return self._active_branch_ahead_icon
+        if sync_status == "ahead":
+            return self._active_branch_ahead_icon
 
-            if branch.sync_status == "diverged":
-                return self._active_branch_diverged_icon
+        if sync_status == "diverged":
+            return self._active_branch_diverged_icon
 
-            return self._active_branch_unknown_icon
+        return self._active_branch_unknown_icon
 
-        return self._local_branch_icon
+    def _repository_branch_icon(self, repository: GitRepository) -> QIcon:
+        active_branch = next(
+            (branch for branch in repository.local_branches if branch.is_current),
+            None,
+        )
+        if active_branch is None:
+            return self._local_branch_icon
+
+        return self._branch_icon(active_branch.sync_status)
+
+    def _cached_icon_with_opacity(self, icon: QIcon, opacity: float) -> QIcon:
+        key = (icon.cacheKey(), opacity)
+        cached = self._dimmed_icon_cache.get(key)
+        if cached is not None:
+            return cached
+
+        cached = self._icon_with_opacity(icon, opacity)
+        self._dimmed_icon_cache[key] = cached
+        return cached
+
+    def _icon_with_opacity(self, icon: QIcon, opacity: float) -> QIcon:
+        base = icon.pixmap(14, 14)
+        dimmed = QPixmap(base.size())
+        dimmed.fill(Qt.GlobalColor.transparent)
+
+        painter = QPainter(dimmed)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setOpacity(opacity)
+        painter.drawPixmap(0, 0, base)
+        painter.end()
+
+        return QIcon(dimmed)
 
     def _create_circle_icon(self, color: str) -> QIcon:
         icon_size = 14
@@ -337,3 +375,4 @@ class RepoTreeWidget(QWidget):
 
         painter.end()
         return QIcon(pixmap)
+
