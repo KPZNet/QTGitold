@@ -5,9 +5,22 @@ import shutil
 import subprocess
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QLabel, QFrame, QSplitter, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QFrame,
+    QHeaderView,
+    QLabel,
+    QPlainTextEdit,
+    QSplitter,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
 
 from app.services.repo_scanner import GitBranch, GitRepository, RepoScanResult
+
+
+COMMIT_LIST_EMPTY_TEXT = "Select a repository or branch to view commit history."
 
 
 class InfoPanel(QFrame):
@@ -15,33 +28,74 @@ class InfoPanel(QFrame):
         super().__init__()
         self.setFrameShape(QFrame.Shape.StyledPanel)
         self._title_label = QLabel(title, self)
-        self._body_label = QLabel(self)
-        self._body_label.setWordWrap(True)
+        self._body_text = QPlainTextEdit(self)
+        self._body_text.setReadOnly(True)
+        self._body_text.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
 
         layout = QVBoxLayout(self)
         layout.addWidget(self._title_label)
-        layout.addWidget(self._body_label)
-        layout.addStretch(1)
+        layout.addWidget(self._body_text)
 
     def set_body(self, text: str) -> None:
-        self._body_label.setText(text)
+        self._body_text.setPlainText(text)
+
+
+class CommitListPanel(QFrame):
+    def __init__(self, title: str) -> None:
+        super().__init__()
+        self.setFrameShape(QFrame.Shape.StyledPanel)
+        self._title_label = QLabel(title, self)
+        self._context_label = QLabel(self)
+        self._table = QTableWidget(self)
+        self._table.setColumnCount(4)
+        self._table.setHorizontalHeaderLabels(["SHA", "Date", "Author", "Subject"])
+        self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self._table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self._table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self._table.setAlternatingRowColors(True)
+        self._table.verticalHeader().setVisible(False)
+        self._table.horizontalHeader().setStretchLastSection(True)
+        self._table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self._table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self._table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(self._title_label)
+        layout.addWidget(self._context_label)
+        layout.addWidget(self._table)
+
+        self.show_commits([], COMMIT_LIST_EMPTY_TEXT)
+
+    def show_commits(
+        self,
+        commits: list[tuple[str, str, str, str]],
+        context_text: str,
+    ) -> None:
+        self._context_label.setText(context_text)
+        self._table.setRowCount(len(commits))
+
+        for row, commit in enumerate(commits):
+            for col, value in enumerate(commit):
+                self._table.setItem(row, col, QTableWidgetItem(value))
+
+        self._table.clearSelection()
 
 
 class RightSplitPane(QSplitter):
     def __init__(self) -> None:
         super().__init__(Qt.Orientation.Vertical)
         self._summary_panel = InfoPanel("Details")
-        self._details_panel = InfoPanel("")
+        self._commits_panel = CommitListPanel("Recent Commits (Last 30)")
         self._latest_result: RepoScanResult | None = None
 
         self.addWidget(self._summary_panel)
-        self.addWidget(self._details_panel)
+        self.addWidget(self._commits_panel)
         self.setCollapsible(0, False)
         self.setCollapsible(1, False)
         self.setSizes([420, 260])
 
         self._summary_panel.set_body("Choose a directory from the toolbar to begin.")
-        self._details_panel.set_body("")
+        self._commits_panel.show_commits([], COMMIT_LIST_EMPTY_TEXT)
 
     def update_context(self, directory: Path, result: RepoScanResult) -> None:
         self._latest_result = result
@@ -55,6 +109,7 @@ class RightSplitPane(QSplitter):
         if result.error_message:
             details_text = result.error_message
             self._show_top_only(f"{summary_text}\n\n{details_text}")
+            self._commits_panel.show_commits([], "Commit history unavailable due to scan error.")
             return
 
         if not result.repositories:
@@ -62,10 +117,12 @@ class RightSplitPane(QSplitter):
                 "No Git repositories were found. Use Browse to pick a different directory."
             )
             self._show_top_only(f"{summary_text}\n\n{details_text}")
+            self._commits_panel.show_commits([], "No repositories found.")
             return
 
         details_text = self._repo_overview_text(result)
         self._show_top_only(f"{summary_text}\n\n{details_text}")
+        self._commits_panel.show_commits([], COMMIT_LIST_EMPTY_TEXT)
 
     def show_selection(
         self,
@@ -75,13 +132,18 @@ class RightSplitPane(QSplitter):
         if repository is None:
             if self._latest_result is not None:
                 self._show_repo_overview(self._latest_result)
+            self._commits_panel.show_commits([], COMMIT_LIST_EMPTY_TEXT)
             return
 
         if branch is None:
             self._show_top_only(self._build_repository_details(repository))
+            commits = self._recent_commit_rows(repository.path, "HEAD", 30)
+            self._commits_panel.show_commits(commits, f"{repository.name} - HEAD")
             return
 
         self._show_top_only(self._build_branch_details(repository, branch))
+        commits = self._recent_commit_rows(repository.path, branch.name, 30)
+        self._commits_panel.show_commits(commits, f"{repository.name} - {branch.name}")
 
     def _repo_overview_text(self, result: RepoScanResult) -> str:
         repo_lines = []
@@ -99,9 +161,12 @@ class RightSplitPane(QSplitter):
 
         return "Repositories:\n" + "\n".join(repo_lines)
 
+    def _show_repo_overview(self, result: RepoScanResult) -> None:
+        overview = self._repo_overview_text(result)
+        self._show_top_only(overview)
+
     def _show_top_only(self, text: str) -> None:
         self._summary_panel.set_body(text)
-        self._details_panel.set_body("")
 
     def _sync_label(self, branch: GitBranch) -> str:
         if not branch.is_current:
@@ -393,6 +458,38 @@ class RightSplitPane(QSplitter):
 
         lines = [line for line in output.splitlines() if line.strip()]
         return lines
+
+    def _recent_commit_rows(
+        self,
+        repository_path: Path,
+        revspec: str,
+        limit: int,
+    ) -> list[tuple[str, str, str, str]]:
+        output = self._run_git_command(
+            repository_path,
+            "log",
+            "-n",
+            str(limit),
+            "--date=short",
+            "--pretty=format:%h%x1f%ad%x1f%an%x1f%s",
+            revspec,
+        )
+        if output is None:
+            return []
+
+        rows: list[tuple[str, str, str, str]] = []
+        for line in output.splitlines():
+            if not line.strip():
+                continue
+
+            parts = line.split("\x1f", maxsplit=3)
+            if len(parts) != 4:
+                continue
+
+            sha, date, author, subject = [part.strip() for part in parts]
+            rows.append((sha or "-", date or "-", author or "-", subject or "-"))
+
+        return rows
 
     def _run_git_command(self, repository_path: Path, *args: str) -> str | None:
         if shutil.which("git") is None:
