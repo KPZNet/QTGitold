@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from html import escape
 from pathlib import Path
 import shutil
 import subprocess
+from urllib.parse import quote
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
@@ -11,7 +13,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHeaderView,
     QLabel,
-    QPlainTextEdit,
+    QTextBrowser,
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
@@ -54,9 +56,10 @@ class InfoPanel(QFrame):
         super().__init__()
         self.setFrameShape(QFrame.Shape.StyledPanel)
         self._title_label = QLabel(title, self)
-        self._body_text = QPlainTextEdit(self)
+        self._body_text = QTextBrowser(self)
         self._body_text.setReadOnly(True)
-        self._body_text.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        self._body_text.setOpenExternalLinks(True)
+        self._body_text.setOpenLinks(True)
 
         layout = QVBoxLayout(self)
         layout.addWidget(self._title_label)
@@ -64,6 +67,9 @@ class InfoPanel(QFrame):
 
     def set_body(self, text: str) -> None:
         self._body_text.setPlainText(text)
+
+    def set_body_html(self, html_text: str) -> None:
+        self._body_text.setHtml(html_text)
 
 
 class CommitListPanel(QFrame):
@@ -458,7 +464,7 @@ class RightSplitPane(QSplitter):
             return
 
         if branch is None:
-            self._show_top_only(self._build_repository_details(repository))
+            self._show_top_only_html(self._build_repository_details(repository))
             commits = self._recent_commit_rows(repository.path, "HEAD", 30)
             context_label = f"{repository.name} - HEAD"
             self._selected_repository_path = repository.path
@@ -469,7 +475,7 @@ class RightSplitPane(QSplitter):
             self._commit_histogram_panel.show_histogram(commits_by_date)
             return
 
-        self._show_top_only(self._build_branch_details(repository, branch))
+        self._show_top_only_html(self._build_branch_details(repository, branch))
         commits = self._recent_commit_rows(repository.path, branch.name, 30)
         context_label = f"{repository.name} - {branch.name}"
         self._selected_repository_path = repository.path
@@ -528,6 +534,9 @@ class RightSplitPane(QSplitter):
     def _show_top_only(self, text: str) -> None:
         self._summary_panel.set_body(text)
 
+    def _show_top_only_html(self, html_text: str) -> None:
+        self._summary_panel.set_body_html(html_text)
+
     def _sync_label(self, branch: GitBranch) -> str:
         if not branch.is_current:
             return "N/A (only tracked for active branch)"
@@ -549,6 +558,65 @@ class RightSplitPane(QSplitter):
 
         return "No upstream"
 
+    def _repository_web_url(self, repository_path: Path) -> str | None:
+        origin_url = self._run_git_command(repository_path, "remote", "get-url", "origin")
+        if origin_url:
+            web_url = self._normalize_remote_url_to_web(origin_url)
+            if web_url is not None:
+                return web_url
+
+        remotes = self._run_git_command(repository_path, "remote")
+        if remotes is None:
+            return None
+
+        for remote_name in remotes.splitlines():
+            remote_name = remote_name.strip()
+            if not remote_name:
+                continue
+
+            remote_url = self._run_git_command(repository_path, "remote", "get-url", remote_name)
+            if not remote_url:
+                continue
+
+            web_url = self._normalize_remote_url_to_web(remote_url)
+            if web_url is not None:
+                return web_url
+
+        return None
+
+    def _normalize_remote_url_to_web(self, remote_url: str) -> str | None:
+        url = remote_url.strip()
+        if not url:
+            return None
+
+        if url.startswith("https://") or url.startswith("http://"):
+            normalized = url
+        elif url.startswith("git@") and ":" in url:
+            host_path = url.split("@", maxsplit=1)[1]
+            host, path = host_path.split(":", maxsplit=1)
+            normalized = f"https://{host}/{path}"
+        elif url.startswith("ssh://git@"):
+            host_path = url[len("ssh://git@"):]
+            if "/" not in host_path:
+                return None
+            host, path = host_path.split("/", maxsplit=1)
+            normalized = f"https://{host}/{path}"
+        elif url.startswith("git://"):
+            normalized = "https://" + url[len("git://"):]
+        else:
+            return None
+
+        if normalized.endswith(".git"):
+            normalized = normalized[:-4]
+
+        return normalized.rstrip("/")
+
+    def _branch_web_url(self, repo_web_url: str, branch_name: str) -> str:
+        return f"{repo_web_url}/tree/{quote(branch_name, safe='')}"
+
+    def _link(self, url: str, label: str) -> str:
+        return f"<a href=\"{escape(url, quote=True)}\">{escape(label)}</a>"
+
     def _build_repository_details(self, repository: GitRepository) -> str:
         active_branch = next(
             (branch for branch in repository.local_branches if branch.is_current),
@@ -562,45 +630,60 @@ class RightSplitPane(QSplitter):
         remotes = self._remote_summary(repository.path)
         last_commit = self._latest_commit_summary(repository.path, "HEAD")
         stash_count = self._stash_count(repository.path)
+        repo_web_url = self._repository_web_url(repository.path)
+
+        active_branch_label = active_branch.name if active_branch else "Unknown"
+        if active_branch is not None and repo_web_url is not None:
+            active_branch_label = self._link(
+                self._branch_web_url(repo_web_url, active_branch.name),
+                active_branch.name,
+            )
+        else:
+            active_branch_label = escape(active_branch_label)
+
+        repo_link_line = "Repository link: Unavailable"
+        if repo_web_url is not None:
+            repo_link_line = f"Repository link: {self._link(repo_web_url, repo_web_url)}"
 
         detail_lines = [
-            "Repository Overview",
-            f"Name: {repository.name}",
-            f"Path: {repository.path}",
+            "<b>Repository Overview</b>",
+            f"Name: {escape(repository.name)}",
+            f"Path: {escape(str(repository.path))}",
+            repo_link_line,
             f"Total local branches: {len(repository.local_branches)}",
             f"Branches tracking upstream: {tracked_branch_count}",
-            f"Active branch: {active_branch.name if active_branch else 'Unknown'}",
+            f"Active branch: {active_branch_label}",
             f"Stashes: {stash_count}",
             "",
-            "Working Tree",
-            f"Branch headline: {worktree_summary['headline']}",
+            "<b>Working Tree</b>",
+            f"Branch headline: {escape(str(worktree_summary['headline']))}",
             f"Clean: {'Yes' if worktree_summary['clean'] else 'No'}",
             f"Staged files: {worktree_summary['staged']}",
             f"Unstaged files: {worktree_summary['unstaged']}",
             f"Untracked files: {worktree_summary['untracked']}",
             f"Conflicts: {worktree_summary['conflicts']}",
             "",
-            "Remotes",
+            "<b>Remotes</b>",
         ]
 
         if remotes:
-            detail_lines.extend(remotes)
+            detail_lines.extend(escape(remote) for remote in remotes)
         else:
             detail_lines.append("No remotes configured.")
 
         detail_lines.extend(
             [
                 "",
-                "Latest Commit (HEAD)",
-                f"SHA: {last_commit['sha']}",
-                f"Author: {last_commit['author']}",
-                f"Date: {last_commit['date']}",
-                f"Subject: {last_commit['subject']}",
+                "<b>Latest Commit (HEAD)</b>",
+                f"SHA: {escape(last_commit['sha'])}",
+                f"Author: {escape(last_commit['author'])}",
+                f"Date: {escape(last_commit['date'])}",
+                f"Subject: {escape(last_commit['subject'])}",
                 "",
                 "Tip: click any branch on the left for branch-specific diagnostics.",
             ]
         )
-        return "\n".join(detail_lines)
+        return "<br>".join(detail_lines)
 
     def _build_branch_details(self, repository: GitRepository, branch: GitBranch) -> str:
         ahead_count = branch.ahead_count
@@ -619,37 +702,50 @@ class RightSplitPane(QSplitter):
         branch_commit = self._latest_commit_summary(repository.path, branch.name)
         recent_commits = self._recent_commits(repository.path, branch.name, 5)
         worktree_summary = self._worktree_summary(repository.path)
+        repo_web_url = self._repository_web_url(repository.path)
+
+        branch_label = escape(branch.name)
+        repo_label = escape(repository.name)
+        repo_link_line = "Repository link: Unavailable"
+        if repo_web_url is not None:
+            repo_label = self._link(repo_web_url, repository.name)
+            branch_label = self._link(
+                self._branch_web_url(repo_web_url, branch.name),
+                branch.name,
+            )
+            repo_link_line = f"Repository link: {self._link(repo_web_url, repo_web_url)}"
 
         detail_lines = [
-            "Branch Overview",
-            f"Repository: {repository.name}",
-            f"Path: {repository.path}",
-            f"Branch: {branch.name}",
+            "<b>Branch Overview</b>",
+            f"Repository: {repo_label}",
+            repo_link_line,
+            f"Path: {escape(str(repository.path))}",
+            f"Branch: {branch_label}",
             f"Active branch: {'Yes' if branch.is_current else 'No'}",
-            f"Upstream: {branch.upstream or 'None'}",
-            f"Sync: {self._sync_label(branch) if branch.is_current else 'Computed from upstream'}",
+            f"Upstream: {escape(branch.upstream or 'None')}",
+            f"Sync: {escape(self._sync_label(branch) if branch.is_current else 'Computed from upstream')}",
             f"Ahead of upstream: {ahead_count}",
             f"Behind upstream: {behind_count}",
             "",
-            "Branch Tip Commit",
-            f"SHA: {branch_commit['sha']}",
-            f"Author: {branch_commit['author']}",
-            f"Date: {branch_commit['date']}",
-            f"Subject: {branch_commit['subject']}",
+            "<b>Branch Tip Commit</b>",
+            f"SHA: {escape(branch_commit['sha'])}",
+            f"Author: {escape(branch_commit['author'])}",
+            f"Date: {escape(branch_commit['date'])}",
+            f"Subject: {escape(branch_commit['subject'])}",
             "",
-            "Workspace State",
-            f"Current checkout headline: {worktree_summary['headline']}",
+            "<b>Workspace State</b>",
+            f"Current checkout headline: {escape(str(worktree_summary['headline']))}",
             f"Working tree clean: {'Yes' if worktree_summary['clean'] else 'No'}",
             "",
-            "Recent Commits",
+            "<b>Recent Commits</b>",
         ]
 
         if recent_commits:
-            detail_lines.extend(recent_commits)
+            detail_lines.extend(escape(commit) for commit in recent_commits)
         else:
             detail_lines.append("No commit history available for this branch.")
 
-        return "\n".join(detail_lines)
+        return "<br>".join(detail_lines)
 
     def _worktree_summary(self, repository_path: Path) -> dict[str, object]:
         result = {

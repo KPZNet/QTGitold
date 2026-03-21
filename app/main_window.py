@@ -516,7 +516,7 @@ class MainWindow(QMainWindow):
             "Clean All Repositories",
             (
                 f"Run Clean Branches for all {len(self._latest_repositories)} repositories?\n\n"
-                "This deletes local branches except the active branch and any branch named 'develop'.\n"
+                "This deletes local branches except the active branch and any branch named 'develop', 'main', or 'master'.\n"
                 "Remote branches are never deleted."
             ),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
@@ -582,10 +582,12 @@ class MainWindow(QMainWindow):
                 )
             return 0, ["Could not determine active branch."], True
 
+        _PROTECTED_BRANCHES = {"develop", "main", "master"}
+
         branches_to_delete = [
             branch
             for branch in repository.local_branches
-            if not branch.is_current and branch.name != "develop"
+            if not branch.is_current and branch.name not in _PROTECTED_BRANCHES
         ]
 
         if not branches_to_delete:
@@ -603,7 +605,7 @@ class MainWindow(QMainWindow):
                 (
                     f"This will delete {len(branches_to_delete)} local branch(es) in {repository.name}.\n\n"
                     f"Branches to delete:\n{branch_names}\n\n"
-                    "The active branch and any branch named 'develop' will be kept.\n"
+                    "The active branch and any branch named 'develop', 'main', or 'master' will be kept.\n"
                     "Remote branches are not affected.\n\n"
                     "Continue?"
                 ),
