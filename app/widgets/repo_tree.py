@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QPoint, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -50,11 +50,11 @@ class RepoTreeWidget(QWidget):
         self._tree.customContextMenuRequested.connect(self._show_context_menu)
 
         self._repo_icon = self.style().standardIcon(QStyle.StandardPixmap.SP_DirIcon)
-        self._active_branch_in_sync_icon = self._create_circle_icon("#2e7d32")
-        self._active_branch_behind_icon = self._create_circle_icon("#c62828")
-        self._active_branch_ahead_icon = self._create_circle_icon("#1565c0")
-        self._active_branch_diverged_icon = self._create_split_circle_icon("#1565c0", "#c62828")
-        self._active_branch_unknown_icon = self._create_circle_icon("#616161")
+        self._active_branch_in_sync_icon = self._create_circle_icon("#616161")  # Gray circle
+        self._active_branch_behind_icon = self._create_down_arrow_icon("#c62828")  # Red down arrow
+        self._active_branch_ahead_icon = self._create_up_arrow_icon("#1565c0")  # Blue up arrow
+        self._active_branch_diverged_icon = self._create_both_arrows_icon("#1565c0", "#c62828")  # Both arrows
+        self._active_branch_unknown_icon = self._create_circle_icon("#616161")  # Gray circle
         self._local_branch_icon = self._create_circle_icon("#000000")
 
         layout = QVBoxLayout(self)
@@ -341,36 +341,112 @@ class RepoTreeWidget(QWidget):
 
         return QIcon(pixmap)
 
-    def _create_split_circle_icon(self, left_color: str, right_color: str) -> QIcon:
+    def _create_down_arrow_icon(self, color: str) -> QIcon:
+        """Create a downward arrow icon (red for behind)."""
         icon_size = 14
-        circle_diameter = 10
-        offset = (icon_size - circle_diameter) // 2
-
         pixmap = QPixmap(icon_size, icon_size)
         pixmap.fill(Qt.GlobalColor.transparent)
 
         painter = QPainter(pixmap)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.setPen(QPen(Qt.PenStyle.NoPen))
+        painter.setPen(QPen(QColor(color), 1.5))
+        painter.setBrush(QBrush(QColor(color)))
 
-        # Clip each half so the two fills form a single split circle icon.
-        painter.save()
-        painter.setClipRect(offset, offset, circle_diameter // 2, circle_diameter)
-        painter.setBrush(QBrush(QColor(left_color)))
-        painter.drawEllipse(offset, offset, circle_diameter, circle_diameter)
-        painter.restore()
+        # Draw downward arrow
+        center_x = icon_size // 2
+        arrow_top = 2
+        arrow_bottom = 11
+        arrow_width = 3
 
-        painter.save()
-        painter.setClipRect(
-            offset + circle_diameter // 2,
-            offset,
-            circle_diameter - (circle_diameter // 2),
-            circle_diameter,
-        )
-        painter.setBrush(QBrush(QColor(right_color)))
-        painter.drawEllipse(offset, offset, circle_diameter, circle_diameter)
-        painter.restore()
+        # Arrow shaft
+        painter.drawLine(center_x, arrow_top, center_x, arrow_bottom - 2)
 
+        # Arrow head (triangle pointing down)
+        painter.drawPolygon([
+            QPoint(center_x - arrow_width, arrow_bottom - 3),
+            QPoint(center_x + arrow_width, arrow_bottom - 3),
+            QPoint(center_x, arrow_bottom),
+        ])
         painter.end()
+
         return QIcon(pixmap)
+
+    def _create_up_arrow_icon(self, color: str) -> QIcon:
+        """Create an upward arrow icon (blue for ahead)."""
+        icon_size = 14
+        pixmap = QPixmap(icon_size, icon_size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(QPen(QColor(color), 1.5))
+        painter.setBrush(QBrush(QColor(color)))
+
+        # Draw upward arrow
+        center_x = icon_size // 2
+        arrow_top = 2
+        arrow_bottom = 11
+        arrow_width = 3
+
+        # Arrow shaft
+        painter.drawLine(center_x, arrow_bottom, center_x, arrow_top + 2)
+
+        # Arrow head (triangle pointing up)
+        painter.drawPolygon([
+            QPoint(center_x - arrow_width, arrow_top + 3),
+            QPoint(center_x + arrow_width, arrow_top + 3),
+            QPoint(center_x, arrow_top),
+        ])
+        painter.end()
+
+        return QIcon(pixmap)
+
+    def _create_both_arrows_icon(self, up_color: str, down_color: str) -> QIcon:
+        """Create a both-arrows icon (up and down for diverged).
+
+        Displays the up arrow on the left (blue) and down arrow on the right (red)
+        for clear visual distinction of diverged state.
+        """
+        icon_size = 14
+        pixmap = QPixmap(icon_size, icon_size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        # Position left and right arrows
+        left_x = 3
+        right_x = 10
+        arrow_height = 8
+
+        # Up arrow on left (blue)
+        painter.setPen(QPen(QColor(up_color), 1.5))
+        painter.setBrush(QBrush(QColor(up_color)))
+        # Shaft
+        painter.drawLine(left_x, 10, left_x, 4)
+        # Head
+        painter.drawPolygon([
+            QPoint(left_x - 1, 5),
+            QPoint(left_x + 1, 5),
+            QPoint(left_x, 2),
+        ])
+
+        # Down arrow on right (red)
+        painter.setPen(QPen(QColor(down_color), 1.5))
+        painter.setBrush(QBrush(QColor(down_color)))
+        # Shaft
+        painter.drawLine(right_x, 3, right_x, 9)
+        # Head
+        painter.drawPolygon([
+            QPoint(right_x - 1, 8),
+            QPoint(right_x + 1, 8),
+            QPoint(right_x, 11),
+        ])
+        painter.end()
+
+        return QIcon(pixmap)
+
+    def _create_split_circle_icon(self, left_color: str, right_color: str) -> QIcon:
+        """Deprecated: use _create_both_arrows_icon instead."""
+        return self._create_both_arrows_icon(left_color, right_color)
 
