@@ -45,6 +45,15 @@ class CheckoutResult:
 
 
 @dataclass(frozen=True)
+class DeleteBranchResult:
+    repository: GitRepository
+    branch_name: str
+    success: bool
+    output: str
+    error: str
+
+
+@dataclass(frozen=True)
 class RemoteBranch:
     """Represents a remote branch with information about the most recent commit."""
     name: str
@@ -572,6 +581,53 @@ def checkout_remote_branch(repository: GitRepository, remote_branch_name: str) -
     return CheckoutResult(
         repository=repository,
         branch_name=remote_branch_name,
+        success=completed.returncode == 0,
+        output=stdout,
+        error=stderr,
+    )
+
+
+def delete_branch(
+    repository: GitRepository,
+    branch_name: str,
+    force: bool = False,
+) -> DeleteBranchResult:
+    """Delete a local branch in the repository.
+
+    Deletes only the local branch, not any remote branches.
+    If force=True, uses 'git branch -D' to force delete even if not fully merged.
+    If force=False, uses 'git branch -d' which only deletes if fully merged.
+    """
+    if shutil.which("git") is None:
+        return DeleteBranchResult(
+            repository=repository,
+            branch_name=branch_name,
+            success=False,
+            output="",
+            error="git not found on PATH",
+        )
+
+    try:
+        flag = "-D" if force else "-d"
+        completed = subprocess.run(
+            ["git", "-C", str(repository.path), "branch", flag, branch_name],
+            capture_output=True,
+            text=True,
+        )
+    except OSError as exc:
+        return DeleteBranchResult(
+            repository=repository,
+            branch_name=branch_name,
+            success=False,
+            output="",
+            error=str(exc),
+        )
+
+    stdout = completed.stdout.strip()
+    stderr = completed.stderr.strip()
+    return DeleteBranchResult(
+        repository=repository,
+        branch_name=branch_name,
         success=completed.returncode == 0,
         output=stdout,
         error=stderr,

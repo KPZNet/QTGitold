@@ -29,6 +29,7 @@ class RepoTreeWidget(QWidget):
     selection_changed = Signal(object, object)
     branch_double_clicked = Signal(object, object)
     select_all_branches_requested = Signal(object, object)
+    branch_delete_requested = Signal(object, object, bool)  # (repository, branch, force)
     remotes_requested = Signal(object)  # (repository)
 
     def __init__(self) -> None:
@@ -290,6 +291,7 @@ class RepoTreeWidget(QWidget):
             return
 
         menu = QMenu(self)
+        
         action = menu.addAction("Select All Branches")
         action.triggered.connect(
             lambda checked=False, repo=repository, selected_branch=branch: self.select_all_branches_requested.emit(
@@ -297,6 +299,18 @@ class RepoTreeWidget(QWidget):
                 selected_branch,
             )
         )
+        
+        menu.addSeparator()
+        
+        delete_action = menu.addAction("Delete Local Branch")
+        delete_action.triggered.connect(
+            lambda checked=False, repo=repository, selected_branch=branch: self.branch_delete_requested.emit(
+                repo,
+                selected_branch,
+                False,
+            )
+        )
+        
         menu.exec(self._tree.viewport().mapToGlobal(position))
 
     def _branch_icon(self, sync_status: str | None) -> QIcon:
