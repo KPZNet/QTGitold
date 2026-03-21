@@ -192,6 +192,7 @@ class MainWindow(QMainWindow):
     def _on_scan_complete(self, result: RepoScanResult) -> None:
         self._latest_repositories = result.repositories
         self._right_pane.update_context(self._current_directory, result)
+        self._repo_tree.clear_selection()
 
         if self._refresh_action is not None:
             self._refresh_action.setEnabled(True)
@@ -236,6 +237,7 @@ class MainWindow(QMainWindow):
         self._repo_tree.set_root_directory(normalized_directory)
         self._repo_tree.clear_pull_statuses()
         self._repo_tree.set_repositories(result.repositories)
+        self._repo_tree.clear_selection()
         self._right_pane.update_context(normalized_directory, result)
 
         if result.error_message:

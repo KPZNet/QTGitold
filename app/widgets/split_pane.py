@@ -115,15 +115,6 @@ class CommitListPanel(QFrame):
                 self._table.setItem(row, col, QTableWidgetItem(value))
 
         self._last_emitted_commit_sha = None
-        if commits:
-            # Clear then select so Qt always emits the row-change signal.
-            self._table.setCurrentCell(0, 0)
-            self._table.selectRow(0)
-            first_item = self._table.item(0, 0)
-            if first_item is not None:
-                self._table.scrollToItem(first_item, QTableWidget.ScrollHint.PositionAtTop)
-            return
-
         self._table.clearSelection()
 
     def _handle_item_clicked(self, item: QTableWidgetItem) -> None:
@@ -194,14 +185,6 @@ class CommitFilesPanel(QFrame):
         for row, file_row in enumerate(files):
             for col, value in enumerate(file_row):
                 self._table.setItem(row, col, QTableWidgetItem(value))
-
-        if files:
-            self._table.setCurrentCell(0, 0)
-            self._table.selectRow(0)
-            first_item = self._table.item(0, 0)
-            if first_item is not None:
-                self._table.scrollToItem(first_item, QTableWidget.ScrollHint.PositionAtTop)
-            return
 
         self._table.clearSelection()
 

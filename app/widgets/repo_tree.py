@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QPoint, Signal
+from PySide6.QtCore import Qt, QPoint, Signal, QModelIndex
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -69,6 +69,19 @@ class RepoTreeWidget(QWidget):
     def set_root_directory(self, directory: Path) -> None:
         self._root_directory = directory
 
+    def clear_selection(self) -> None:
+        """Clear any tree selection so no repository/branch is active."""
+        selection_model = self._tree.selectionModel()
+        if selection_model is None:
+            return
+
+        selection_model.clearSelection()
+        selection_model.setCurrentIndex(
+            QModelIndex(),
+            selection_model.SelectionFlag.NoUpdate,
+        )
+        self.selection_changed.emit(None, None)
+
     def begin_live_scan(self, directory: Path) -> None:
         """Clear the tree and show a placeholder while a background scan runs."""
         self._root_directory = directory
@@ -78,6 +91,7 @@ class RepoTreeWidget(QWidget):
         item.setSelectable(False)
         item.setData("placeholder", ITEM_KIND_ROLE)
         self._model.appendRow(item)
+        self.clear_selection()
 
     def add_repository(self, repository: GitRepository) -> None:
         """Append one repository in sorted order; called live during a background scan."""
@@ -187,6 +201,7 @@ class RepoTreeWidget(QWidget):
 
         self._tree.expandAll()
         self._tree.resizeColumnToContents(0)
+        self.clear_selection()
 
     def _show_empty_state(self, message: str) -> None:
         self._model.removeRows(0, self._model.rowCount())
