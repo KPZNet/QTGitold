@@ -27,6 +27,7 @@ from app.services.repo_scanner import (
     scan_repositories_live,
 )
 from app.widgets.git_diff_viewer import GitDiffViewerWindow
+from app.widgets.remotes_dialog import RemotesDialog
 from app.widgets.repo_tree import RepoTreeWidget
 from app.widgets.split_pane import RightSplitPane
 
@@ -70,6 +71,7 @@ class MainWindow(QMainWindow):
         self._repo_tree.select_all_branches_requested.connect(
             self._handle_select_all_branches
         )
+        self._repo_tree.remotes_requested.connect(self._handle_remotes_requested)
         self._right_pane.file_double_clicked.connect(self._handle_file_double_clicked)
 
         self.setWindowTitle("QTGit")
@@ -328,6 +330,30 @@ class MainWindow(QMainWindow):
 
         if switched_count > 0 or failures:
             self._scan_directory(self._current_directory, remember_directory=False)
+
+    def _handle_remotes_requested(self, repository: GitRepository | None) -> None:
+        """Handle the Remotes context menu action."""
+        if repository is None:
+            return
+
+        dialog = RemotesDialog(repository, parent=self)
+        dialog.branch_checked_out.connect(self._on_remote_branch_checked_out)
+        dialog.exec()
+
+    def _on_remote_branch_checked_out(
+        self,
+        repository: GitRepository | None,
+        branch_name: str,
+    ) -> None:
+        """Handle when a remote branch is checked out from the RemotesDialog."""
+        if repository is None:
+            return
+
+        self.statusBar().showMessage(
+            f"{repository.name}: checked out remote branch {branch_name} as local tracking branch."
+        )
+        # Refresh the repository tree to show the new local branch
+        self._scan_directory(self._current_directory, remember_directory=False)
 
     def _handle_file_double_clicked(self, commit_sha: str, file_path: str) -> None:
         """Open the diff viewer when a file is double-clicked."""

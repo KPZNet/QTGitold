@@ -45,6 +45,16 @@ class CheckoutResult:
 
 
 @dataclass(frozen=True)
+class RemoteBranch:
+    """Represents a remote branch with information about the most recent commit."""
+    name: str
+    commit_sha: str | None
+    commit_subject: str | None
+    commit_date: str | None
+    author: str | None
+
+
+@dataclass(frozen=True)
 class RepoScanResult:
     root_directory: Path
     repositories: list[GitRepository]
@@ -454,3 +464,116 @@ def checkout_branch(repository: GitRepository, branch_name: str) -> CheckoutResu
         output=stdout,
         error=stderr,
     )
+
+
+def get_remote_branches(repository: GitRepository) -> list[RemoteBranch]:
+    """Fetch all remote branches from a repository, sorted by most recent commit date.
+
+    Returns a list of RemoteBranch objects sorted with the most recently committed
+    branches first.
+    """
+    if shutil.which("git") is None:
+        return []
+
+    try:
+        completed = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(repository.path),
+                "for-each-ref",
+                "--sort=-committerdate",
+                "--format=%(refname:short)\t%(objectname:short)\t%(subject)\t%(committerdate:short)\t%(authorname)",
+                "refs/remotes",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+
+    remote_branches: list[RemoteBranch] = []
+    for line in completed.stdout.splitlines():
+        if not line.strip():
+            continue
+
+        parts = line.split("\t", maxsplit=4)
+        if len(parts) < 4:
+            continue
+
+        ref_name = parts[0].strip()
+        # Filter out HEAD pointers (origin/HEAD, etc.)
+        if ref_name.endswith("/HEAD"):
+            continue
+
+        # Extract just the remote branch name (e.g., "origin/main" from "refs/remotes/origin/main")
+        commit_sha = parts[1].strip() if len(parts) > 1 else None
+        commit_subject = parts[2].strip() if len(parts) > 2 else None
+        commit_date = parts[3].strip() if len(parts) > 3 else None
+        author = parts[4].strip() if len(parts) > 4 else None
+
+        remote_branches.append(
+            RemoteBranch(
+                name=ref_name,
+                commit_sha=commit_sha,
+                commit_subject=commit_subject,
+                commit_date=commit_date,
+                author=author,
+            )
+        )
+
+    return remote_branches
+
+
+def checkout_remote_branch(repository: GitRepository, remote_branch_name: str) -> CheckoutResult:
+    """Check out a remote branch as a new local branch.
+
+    Given a remote branch name like 'origin/main', creates a local tracking branch
+    named 'main' that tracks the remote branch.
+    """
+    if shutil.which("git") is None:
+        return CheckoutResult(
+            repository=repository,
+            branch_name=remote_branch_name,
+            success=False,
+            output="",
+            error="git not found on PATH",
+        )
+
+    # Extract the local branch name from the remote branch name (e.g., "main" from "origin/main")
+    local_branch_name = remote_branch_name.split("/", 1)[-1] if "/" in remote_branch_name else remote_branch_name
+
+    try:
+        # Try to checkout with --track, which creates a local branch tracking the remote
+        completed = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(repository.path),
+                "checkout",
+                "--track",
+                remote_branch_name,
+            ],
+            capture_output=True,
+            text=True,
+        )
+    except OSError as exc:
+        return CheckoutResult(
+            repository=repository,
+            branch_name=remote_branch_name,
+            success=False,
+            output="",
+            error=str(exc),
+        )
+
+    stdout = completed.stdout.strip()
+    stderr = completed.stderr.strip()
+    return CheckoutResult(
+        repository=repository,
+        branch_name=remote_branch_name,
+        success=completed.returncode == 0,
+        output=stdout,
+        error=stderr,
+    )
+

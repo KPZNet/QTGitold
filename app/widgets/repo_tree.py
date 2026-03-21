@@ -29,6 +29,7 @@ class RepoTreeWidget(QWidget):
     selection_changed = Signal(object, object)
     branch_double_clicked = Signal(object, object)
     select_all_branches_requested = Signal(object, object)
+    remotes_requested = Signal(object)  # (repository)
 
     def __init__(self) -> None:
         super().__init__()
@@ -263,7 +264,24 @@ class RepoTreeWidget(QWidget):
             return
 
         item = self._model.itemFromIndex(index)
-        if item.data(ITEM_KIND_ROLE) != "branch":
+        item_kind = item.data(ITEM_KIND_ROLE)
+
+        # Handle context menu for repositories
+        if item_kind == "repo":
+            repository: GitRepository | None = item.data(REPOSITORY_ROLE)
+            if repository is None:
+                return
+
+            menu = QMenu(self)
+            action = menu.addAction("Remotes")
+            action.triggered.connect(
+                lambda checked=False, repo=repository: self.remotes_requested.emit(repo)
+            )
+            menu.exec(self._tree.viewport().mapToGlobal(position))
+            return
+
+        # Handle context menu for branches
+        if item_kind != "branch":
             return
 
         repository: GitRepository | None = item.data(REPOSITORY_ROLE)
