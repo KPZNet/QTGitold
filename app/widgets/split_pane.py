@@ -28,9 +28,19 @@ COMMIT_FILES_EMPTY_TEXT = "Select a commit to view changed files."
 
 def _apply_no_hover_highlight(table: QTableWidget) -> None:
     table.setStyleSheet(
+        "QTableWidget {"
+        "selection-background-color: palette(highlight);"
+        "}"
+        "QTableWidget::item {"
+        "padding: 0px;"
+        "}"
         "QTableWidget::item:hover {"
         "background-color: transparent;"
         "color: palette(text);"
+        "}"
+        "QTableWidget::item:selected {"
+        "background-color: palette(highlight);"
+        "color: palette(highlighted-text);"
         "}"
         "QTableWidget::item:selected:hover {"
         "background-color: palette(highlight);"
@@ -78,7 +88,7 @@ class CommitListPanel(QFrame):
                 col, QHeaderView.ResizeMode.ResizeToContents
             )
         _apply_no_hover_highlight(self._table)
-        self._table.currentCellChanged.connect(self._handle_current_cell_changed)
+        self._table.itemClicked.connect(self._handle_item_clicked)
 
         layout = QVBoxLayout(self)
         layout.addWidget(self._title_label)
@@ -116,19 +126,14 @@ class CommitListPanel(QFrame):
 
         self._table.clearSelection()
 
-    def _handle_current_cell_changed(
-        self,
-        current_row: int,
-        current_column: int,
-        previous_row: int,
-        previous_column: int,
-    ) -> None:
-        del current_column, previous_row, previous_column
-        if current_row < 0:
+    def _handle_item_clicked(self, item: QTableWidgetItem) -> None:
+        """Handle click on a table item to select the entire row."""
+        if item is None:
             return
-
-        self._table.selectRow(current_row)
-        self._emit_commit_selected(current_row)
+        row = item.row()
+        self._table.clearSelection()
+        self._table.selectRow(row)
+        self._emit_commit_selected(row)
 
     def _emit_commit_selected(self, row: int) -> None:
         sha_item = self._table.item(row, 0)
@@ -165,6 +170,7 @@ class CommitFilesPanel(QFrame):
                 col, QHeaderView.ResizeMode.ResizeToContents
             )
         _apply_no_hover_highlight(self._table)
+        self._table.itemClicked.connect(self._handle_item_clicked)
         self._table.doubleClicked.connect(self._handle_file_double_clicked)
 
         layout = QVBoxLayout(self)
@@ -198,6 +204,14 @@ class CommitFilesPanel(QFrame):
             return
 
         self._table.clearSelection()
+
+    def _handle_item_clicked(self, item: QTableWidgetItem) -> None:
+        """Handle click on a table item to select the entire row."""
+        if item is None:
+            return
+        row = item.row()
+        self._table.clearSelection()
+        self._table.selectRow(row)
 
     def _handle_file_double_clicked(self, index) -> None:
         """Handle double-click on a file in the table."""
