@@ -24,6 +24,19 @@ COMMIT_LIST_EMPTY_TEXT = "Select a repository or branch to view commit history."
 COMMIT_FILES_EMPTY_TEXT = "Select a commit to view changed files."
 
 
+def _apply_no_hover_highlight(table: QTableWidget) -> None:
+    table.setStyleSheet(
+        "QTableWidget::item:hover {"
+        "background-color: transparent;"
+        "color: palette(text);"
+        "}"
+        "QTableWidget::item:selected:hover {"
+        "background-color: palette(highlight);"
+        "color: palette(highlighted-text);"
+        "}"
+    )
+
+
 class InfoPanel(QFrame):
     def __init__(self, title: str) -> None:
         super().__init__()
@@ -61,7 +74,8 @@ class CommitListPanel(QFrame):
         self._table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         self._table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self._table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        self._table.cellClicked.connect(self._handle_cell_clicked)
+        _apply_no_hover_highlight(self._table)
+        self._table.currentCellChanged.connect(self._handle_current_cell_changed)
 
         layout = QVBoxLayout(self)
         layout.addWidget(self._title_label)
@@ -69,6 +83,8 @@ class CommitListPanel(QFrame):
         layout.addWidget(self._table)
 
         self.show_commits([], COMMIT_LIST_EMPTY_TEXT)
+
+        self._last_emitted_commit_sha: str | None = None
 
     def show_commits(
         self,
@@ -82,19 +98,40 @@ class CommitListPanel(QFrame):
             for col, value in enumerate(commit):
                 self._table.setItem(row, col, QTableWidgetItem(value))
 
+        self._last_emitted_commit_sha = None
+        if commits:
+            # Trigger current-cell flow so first commit details/files appear immediately.
+            self._table.setCurrentCell(0, 0)
+            self._table.selectRow(0)
+            return
+
         self._table.clearSelection()
 
-    def _handle_cell_clicked(self, row: int, column: int) -> None:
-        del column
-        self._table.selectRow(row)
+    def _handle_current_cell_changed(
+        self,
+        current_row: int,
+        current_column: int,
+        previous_row: int,
+        previous_column: int,
+    ) -> None:
+        del current_column, previous_row, previous_column
+        if current_row < 0:
+            return
 
+        self._table.selectRow(current_row)
+        self._emit_commit_selected(current_row)
+
+    def _emit_commit_selected(self, row: int) -> None:
         sha_item = self._table.item(row, 0)
         if sha_item is None:
             return
 
         commit_sha = sha_item.text().strip()
-        if commit_sha:
-            self.commit_selected.emit(commit_sha)
+        if not commit_sha or commit_sha == self._last_emitted_commit_sha:
+            return
+
+        self._last_emitted_commit_sha = commit_sha
+        self.commit_selected.emit(commit_sha)
 
 
 class CommitFilesPanel(QFrame):
@@ -115,6 +152,7 @@ class CommitFilesPanel(QFrame):
         self._table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         self._table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self._table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        _apply_no_hover_highlight(self._table)
 
         layout = QVBoxLayout(self)
         layout.addWidget(self._title_label)
@@ -216,19 +254,19 @@ class RightSplitPane(QSplitter):
             self._show_top_only(self._build_repository_details(repository))
             commits = self._recent_commit_rows(repository.path, "HEAD", 30)
             context_label = f"{repository.name} - HEAD"
-            self._commits_panel.show_commits(commits, context_label)
-            self._commit_files_panel.show_files([], COMMIT_FILES_EMPTY_TEXT)
             self._selected_repository_path = repository.path
             self._selected_context_label = context_label
+            self._commit_files_panel.show_files([], COMMIT_FILES_EMPTY_TEXT)
+            self._commits_panel.show_commits(commits, context_label)
             return
 
         self._show_top_only(self._build_branch_details(repository, branch))
         commits = self._recent_commit_rows(repository.path, branch.name, 30)
         context_label = f"{repository.name} - {branch.name}"
-        self._commits_panel.show_commits(commits, context_label)
-        self._commit_files_panel.show_files([], COMMIT_FILES_EMPTY_TEXT)
         self._selected_repository_path = repository.path
         self._selected_context_label = context_label
+        self._commit_files_panel.show_files([], COMMIT_FILES_EMPTY_TEXT)
+        self._commits_panel.show_commits(commits, context_label)
 
     def _handle_commit_selected(self, commit_sha: str) -> None:
         if self._selected_repository_path is None:
