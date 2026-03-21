@@ -95,6 +95,9 @@ class CommitListPanel(QFrame):
         context_text: str,
     ) -> None:
         self._context_label.setText(context_text)
+        self._table.clearContents()
+        self._table.clearSelection()
+        self._table.setCurrentCell(-1, -1)
         self._table.setRowCount(len(commits))
 
         for row, commit in enumerate(commits):
@@ -103,9 +106,12 @@ class CommitListPanel(QFrame):
 
         self._last_emitted_commit_sha = None
         if commits:
-            # Trigger current-cell flow so first commit details/files appear immediately.
+            # Clear then select so Qt always emits the row-change signal.
             self._table.setCurrentCell(0, 0)
             self._table.selectRow(0)
+            first_item = self._table.item(0, 0)
+            if first_item is not None:
+                self._table.scrollToItem(first_item, QTableWidget.ScrollHint.PositionAtTop)
             return
 
         self._table.clearSelection()
@@ -174,11 +180,22 @@ class CommitFilesPanel(QFrame):
         context_text: str,
     ) -> None:
         self._context_label.setText(context_text)
+        self._table.clearContents()
+        self._table.clearSelection()
+        self._table.setCurrentCell(-1, -1)
         self._table.setRowCount(len(files))
 
         for row, file_row in enumerate(files):
             for col, value in enumerate(file_row):
                 self._table.setItem(row, col, QTableWidgetItem(value))
+
+        if files:
+            self._table.setCurrentCell(0, 0)
+            self._table.selectRow(0)
+            first_item = self._table.item(0, 0)
+            if first_item is not None:
+                self._table.scrollToItem(first_item, QTableWidget.ScrollHint.PositionAtTop)
+            return
 
         self._table.clearSelection()
 
@@ -391,6 +408,7 @@ class RightSplitPane(QSplitter):
 
     def update_context(self, directory: Path, result: RepoScanResult) -> None:
         self._latest_result = result
+        self._selected_commit_sha = None
         summary_text = (
             f"Root directory: {directory}\n"
             f"Repositories found: {len(result.repositories)}\n"
@@ -431,6 +449,7 @@ class RightSplitPane(QSplitter):
         repository: GitRepository | None,
         branch: GitBranch | None,
     ) -> None:
+        self._selected_commit_sha = None
         if repository is None:
             if self._latest_result is not None:
                 self._show_repo_overview(self._latest_result)
