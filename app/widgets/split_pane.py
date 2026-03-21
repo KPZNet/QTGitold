@@ -135,6 +135,8 @@ class CommitListPanel(QFrame):
 
 
 class CommitFilesPanel(QFrame):
+    file_double_clicked = Signal(str)  # Emits file path when double-clicked
+
     def __init__(self, title: str) -> None:
         super().__init__()
         self.setFrameShape(QFrame.Shape.StyledPanel)
@@ -153,6 +155,7 @@ class CommitFilesPanel(QFrame):
         self._table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self._table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         _apply_no_hover_highlight(self._table)
+        self._table.doubleClicked.connect(self._handle_file_double_clicked)
 
         layout = QVBoxLayout(self)
         layout.addWidget(self._title_label)
@@ -175,8 +178,23 @@ class CommitFilesPanel(QFrame):
 
         self._table.clearSelection()
 
+    def _handle_file_double_clicked(self, index) -> None:
+        """Handle double-click on a file in the table."""
+        if not index.isValid():
+            return
+
+        # Get the file path from the last column (column 3)
+        path_item = self._table.item(index.row(), 3)
+        if path_item is None:
+            return
+
+        file_path = path_item.text()
+        self.file_double_clicked.emit(file_path)
+
 
 class RightSplitPane(QSplitter):
+    file_double_clicked = Signal(str, str)  # (commit_sha, file_path)
+
     def __init__(self) -> None:
         super().__init__(Qt.Orientation.Vertical)
         self._summary_panel = InfoPanel("Details")
@@ -185,8 +203,10 @@ class RightSplitPane(QSplitter):
         self._latest_result: RepoScanResult | None = None
         self._selected_repository_path: Path | None = None
         self._selected_context_label = ""
+        self._selected_commit_sha: str | None = None
 
         self._commits_panel.commit_selected.connect(self._handle_commit_selected)
+        self._commit_files_panel.file_double_clicked.connect(self._handle_file_double_clicked)
 
         self.addWidget(self._summary_panel)
         self.addWidget(self._commits_panel)
@@ -269,6 +289,7 @@ class RightSplitPane(QSplitter):
         self._commits_panel.show_commits(commits, context_label)
 
     def _handle_commit_selected(self, commit_sha: str) -> None:
+        self._selected_commit_sha = commit_sha
         if self._selected_repository_path is None:
             self._commit_files_panel.show_files([], COMMIT_FILES_EMPTY_TEXT)
             return
@@ -280,6 +301,13 @@ class RightSplitPane(QSplitter):
             return
 
         self._commit_files_panel.show_files(commit_files, context_text)
+
+    def _handle_file_double_clicked(self, file_path: str) -> None:
+        """Handle file double-click and emit signal to parent."""
+        if self._selected_commit_sha is None:
+            return
+
+        self.file_double_clicked.emit(self._selected_commit_sha, file_path)
 
     def _repo_overview_text(self, result: RepoScanResult) -> str:
         repo_lines = []

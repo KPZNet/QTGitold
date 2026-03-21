@@ -26,6 +26,7 @@ from app.services.repo_scanner import (
     pull_repository,
     scan_repositories_live,
 )
+from app.widgets.git_diff_viewer import GitDiffViewerWindow
 from app.widgets.repo_tree import RepoTreeWidget
 from app.widgets.split_pane import RightSplitPane
 
@@ -69,6 +70,7 @@ class MainWindow(QMainWindow):
         self._repo_tree.select_all_branches_requested.connect(
             self._handle_select_all_branches
         )
+        self._right_pane.file_double_clicked.connect(self._handle_file_double_clicked)
 
         self.setWindowTitle("QTGit")
         self.resize(1280, 780)
@@ -324,6 +326,25 @@ class MainWindow(QMainWindow):
 
         if switched_count > 0 or failures:
             self._scan_directory(self._current_directory, remember_directory=False)
+
+    def _handle_file_double_clicked(self, commit_sha: str, file_path: str) -> None:
+        """Open the diff viewer when a file is double-clicked."""
+        if not self._latest_repositories:
+            return
+
+        # Find the repository that matches the currently selected one
+        repository_path = self._right_pane._selected_repository_path
+        if repository_path is None:
+            return
+
+        # Open the diff viewer window
+        diff_viewer = GitDiffViewerWindow(
+            repository_path=repository_path,
+            commit_sha=commit_sha,
+            file_path=file_path,
+            parent=self,
+        )
+        diff_viewer.show()
 
     def _pull_all(self) -> None:
         if not self._latest_repositories:
