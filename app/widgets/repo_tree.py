@@ -258,14 +258,18 @@ class RepoTreeWidget(QWidget):
         return self._local_branch_icon
 
     def _create_circle_icon(self, color: str) -> QIcon:
-        pixmap = QPixmap(12, 12)
+        icon_size = 14
+        circle_diameter = 10
+        offset = (icon_size - circle_diameter) // 2
+
+        pixmap = QPixmap(icon_size, icon_size)
         pixmap.fill(Qt.GlobalColor.transparent)
 
         painter = QPainter(pixmap)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setPen(QPen(Qt.PenStyle.NoPen))
         painter.setBrush(QBrush(QColor(color)))
-        painter.drawEllipse(3, 3, 6, 6)
+        painter.drawEllipse(offset, offset, circle_diameter, circle_diameter)
         painter.end()
 
         return QIcon(pixmap)
