@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, replace
 from pathlib import Path
 import shutil
@@ -113,18 +114,82 @@ def find_git_repositories(root_directory: Path) -> RepoScanResult:
     )
 
 
+def _fetch_repository(repo_path: Path) -> None:
+    """Run ``git fetch --prune`` for *repo_path* to update remote-tracking refs.
+
+    Errors are silently swallowed so a single unreachable remote cannot abort
+    the whole refresh scan.
+    """
+    if shutil.which("git") is None:
+        return
+    try:
+        subprocess.run(
+            ["git", "-C", str(repo_path), "fetch", "--prune", "--quiet"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError, subprocess.TimeoutExpired):
+        pass
+
+
+def _collect_repo_paths(directory: Path) -> tuple[list[Path], int]:
+    """Walk *directory* and return (repo_paths, scanned_directories).
+
+    Does no git I/O — just finds every subdirectory that contains a ``.git``
+    folder so we can hand them off to parallel workers.
+    """
+    repo_paths: list[Path] = []
+    scanned_directories = 0
+    stack = [directory]
+
+    while stack:
+        current = stack.pop()
+        scanned_directories += 1
+
+        if (current / ".git").is_dir():
+            repo_paths.append(current)
+            continue
+
+        try:
+            children = [
+                child for child in current.iterdir()
+                if child.is_dir() and child.name not in {".git", ".venv", "__pycache__"}
+            ]
+        except OSError:
+            continue
+
+        stack.extend(sorted(children, reverse=True))
+
+    return repo_paths, scanned_directories
+
+
+def _fetch_and_read(repo_path: Path) -> GitRepository:
+    """Fetch from remote then read local branches. Designed for parallel use."""
+    _fetch_repository(repo_path)
+    local_branches = _read_branches(repo_path)
+    return GitRepository(
+        name=repo_path.name or str(repo_path),
+        path=repo_path,
+        local_branches=local_branches,
+    )
+
+
 def scan_repositories_live(
     root_directory: Path,
     on_repo_scanned: Callable[[GitRepository], None],
     on_complete: Callable[[RepoScanResult], None],
 ) -> None:
-    """Like ``find_git_repositories`` but calls *on_repo_scanned* for every repo
-    as soon as its branches have been read, then calls *on_complete* at the end.
-    Designed to run in a background thread so the UI can show live progress.
+    """Scan *root_directory* for git repos, fetching all remotes in parallel.
+
+    Phase 1 – fast directory walk to collect every repo path (no network I/O).
+    Phase 2 – ``git fetch --prune`` + branch read for every repo concurrently
+               via a thread-pool; *on_repo_scanned* is called as each finishes.
+    Phase 3 – *on_complete* is called with the full sorted result.
+
+    Designed to run in a background thread so the UI stays responsive.
     """
     directory = root_directory.expanduser().resolve()
-    repositories: list[GitRepository] = []
-    scanned_directories = 0
 
     if not directory.exists():
         on_complete(RepoScanResult(
@@ -145,39 +210,34 @@ def scan_repositories_live(
         return
 
     try:
-        stack = [directory]
-
-        while stack:
-            current_directory = stack.pop()
-            scanned_directories += 1
-
-            git_dir = current_directory / ".git"
-            if git_dir.is_dir():
-                local_branches = _read_branches(current_directory)
-                repo = GitRepository(
-                    name=current_directory.name or str(current_directory),
-                    path=current_directory,
-                    local_branches=local_branches,
-                )
-                repositories.append(repo)
-                on_repo_scanned(repo)
-                continue
-
-            child_directories = []
-            for child in current_directory.iterdir():
-                if child.is_dir() and child.name not in {".git", ".venv", "__pycache__"}:
-                    child_directories.append(child)
-
-            stack.extend(sorted(child_directories, reverse=True))
+        repo_paths, scanned_directories = _collect_repo_paths(directory)
     except OSError as exc:
-        sorted_repos = sorted(repositories, key=lambda r: (r.name.lower(), str(r.path).lower()))
         on_complete(RepoScanResult(
             root_directory=directory,
-            repositories=sorted_repos,
-            scanned_directories=scanned_directories,
+            repositories=[],
+            scanned_directories=0,
             error_message=f"Unable to scan {directory}: {exc}",
         ))
         return
+
+    repositories: list[GitRepository] = []
+
+    # Use min(32, repo_count) workers — each worker is mostly waiting on
+    # network / subprocess I/O, so a generous pool is fine.
+    max_workers = max(1, min(32, len(repo_paths)))
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        future_to_path = {
+            executor.submit(_fetch_and_read, path): path
+            for path in repo_paths
+        }
+        for future in as_completed(future_to_path):
+            try:
+                repo = future.result()
+            except Exception:
+                # If a single repo fails for any reason, skip it gracefully.
+                continue
+            repositories.append(repo)
+            on_repo_scanned(repo)
 
     sorted_repos = sorted(repositories, key=lambda r: (r.name.lower(), str(r.path).lower()))
     on_complete(RepoScanResult(

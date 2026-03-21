@@ -145,7 +145,7 @@ class MainWindow(QMainWindow):
             self._refresh_action.setEnabled(False)
         if self._pull_all_action is not None:
             self._pull_all_action.setEnabled(False)
-        self.statusBar().showMessage("Refreshing repositories\u2026")
+        self.statusBar().showMessage("Fetching from remotes and refreshing repositories\u2026")
         self._repo_tree.begin_live_scan(self._current_directory)
 
         def on_repo_scanned(repo: GitRepository) -> None:

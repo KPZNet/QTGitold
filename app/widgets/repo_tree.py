@@ -200,8 +200,6 @@ class RepoTreeWidget(QWidget):
         icon: QIcon,
     ) -> QStandardItem:
         branch_label = branch.name
-        if branch.is_current:
-            branch_label = f"{branch_label} [active]"
 
         item = QStandardItem(branch_label)
         item.setEditable(False)
