@@ -31,6 +31,7 @@ class RepoTreeWidget(QWidget):
     select_all_branches_requested = Signal(object, object)
     branch_delete_requested = Signal(object, object, bool)  # (repository, branch, force)
     remotes_requested = Signal(object)  # (repository)
+    clean_branches_requested = Signal(object)  # (repository)
 
     def __init__(self) -> None:
         super().__init__()
@@ -277,6 +278,11 @@ class RepoTreeWidget(QWidget):
             action = menu.addAction("Remotes")
             action.triggered.connect(
                 lambda checked=False, repo=repository: self.remotes_requested.emit(repo)
+            )
+            menu.addSeparator()
+            clean_action = menu.addAction("Clean Branches")
+            clean_action.triggered.connect(
+                lambda checked=False, repo=repository: self.clean_branches_requested.emit(repo)
             )
             menu.exec(self._tree.viewport().mapToGlobal(position))
             return

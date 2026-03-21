@@ -66,6 +66,7 @@ class MainWindow(QMainWindow):
         self._directory_display: QLineEdit | None = None
         self._refresh_action: QAction | None = None
         self._pull_all_action: QAction | None = None
+        self._clean_action: QAction | None = None
         self._latest_repositories: list[GitRepository] = []
         self._pull_signals = _PullSignals()
         self._pull_results: list[PullResult] = []
@@ -82,6 +83,7 @@ class MainWindow(QMainWindow):
         )
         self._repo_tree.branch_delete_requested.connect(self._handle_branch_delete_requested)
         self._repo_tree.remotes_requested.connect(self._handle_remotes_requested)
+        self._repo_tree.clean_branches_requested.connect(self._handle_clean_branches_requested)
         self._right_pane.file_double_clicked.connect(self._handle_file_double_clicked)
 
         self.setWindowTitle("QTGit")
@@ -125,6 +127,13 @@ class MainWindow(QMainWindow):
         self._pull_all_action.triggered.connect(self._pull_all)
         toolbar.addAction(self._pull_all_action)
 
+        self._clean_action = QAction("Clean", self)
+        self._clean_action.setToolTip(
+            "Run Clean Branches for each repository (local only; keeps active and develop)"
+        )
+        self._clean_action.triggered.connect(self._clean_all_repositories)
+        toolbar.addAction(self._clean_action)
+
         about_action = QAction("About", self)
         about_action.triggered.connect(self._show_about)
         toolbar.addAction(about_action)
@@ -159,6 +168,8 @@ class MainWindow(QMainWindow):
             self._refresh_action.setEnabled(False)
         if self._pull_all_action is not None:
             self._pull_all_action.setEnabled(False)
+        if self._clean_action is not None:
+            self._clean_action.setEnabled(False)
         self.statusBar().showMessage("Fetching from remotes and refreshing repositories\u2026")
         self._repo_tree.begin_live_scan(self._current_directory)
 
@@ -186,6 +197,8 @@ class MainWindow(QMainWindow):
             self._refresh_action.setEnabled(True)
         if self._pull_all_action is not None:
             self._pull_all_action.setEnabled(True)
+        if self._clean_action is not None:
+            self._clean_action.setEnabled(True)
 
         if result.error_message:
             self.statusBar().showMessage(result.error_message)
@@ -460,6 +473,158 @@ class MainWindow(QMainWindow):
         dialog.branch_checked_out.connect(self._on_remote_branch_checked_out)
         dialog.exec()
 
+    def _handle_clean_branches_requested(self, repository: GitRepository | None) -> None:
+        """Delete local branches except active and 'develop'."""
+        if repository is None:
+            return
+
+        deleted_count, failures, skipped = self._clean_repository_local_branches(
+            repository,
+            require_confirmation=True,
+        )
+
+        if skipped:
+            return
+
+        if failures:
+            self.statusBar().showMessage(
+                f"{repository.name}: deleted {deleted_count} branch(es), {len(failures)} failed."
+            )
+            QMessageBox.warning(
+                self,
+                "Clean Branches - Some Deletes Failed",
+                "Could not delete one or more local branches:\n\n" + "\n".join(failures),
+            )
+        else:
+            self.statusBar().showMessage(
+                f"{repository.name}: deleted {deleted_count} local branch(es)."
+            )
+
+        if deleted_count > 0 or failures:
+            self._scan_directory(self._current_directory, remember_directory=False)
+
+    def _clean_all_repositories(self) -> None:
+        """Run local-branch cleanup across all discovered repositories."""
+        if not self._latest_repositories:
+            self.statusBar().showMessage("No repositories to clean.")
+            return
+
+        confirmation = QMessageBox.question(
+            self,
+            "Clean All Repositories",
+            (
+                f"Run Clean Branches for all {len(self._latest_repositories)} repositories?\n\n"
+                "This deletes local branches except the active branch and any branch named 'develop'.\n"
+                "Remote branches are never deleted."
+            ),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if confirmation != QMessageBox.StandardButton.Yes:
+            return
+
+        total_deleted = 0
+        total_failed = 0
+        touched_repos = 0
+        all_failures: list[str] = []
+
+        for repository in list(self._latest_repositories):
+            deleted_count, failures, skipped = self._clean_repository_local_branches(
+                repository,
+                require_confirmation=False,
+            )
+            if skipped:
+                continue
+
+            if deleted_count > 0 or failures:
+                touched_repos += 1
+            total_deleted += deleted_count
+            total_failed += len(failures)
+            all_failures.extend(f"{repository.name}: {failure}" for failure in failures)
+
+        if total_failed:
+            self.statusBar().showMessage(
+                f"Clean complete: {total_deleted} branch(es) deleted, {total_failed} failed across {touched_repos} repos."
+            )
+            QMessageBox.warning(
+                self,
+                "Clean - Some Deletes Failed",
+                "Could not delete one or more local branches:\n\n" + "\n".join(all_failures),
+            )
+        else:
+            self.statusBar().showMessage(
+                f"Clean complete: {total_deleted} branch(es) deleted across {touched_repos} repos."
+            )
+
+        self._scan_directory(self._current_directory, remember_directory=False)
+
+    def _clean_repository_local_branches(
+        self,
+        repository: GitRepository,
+        require_confirmation: bool,
+    ) -> tuple[int, list[str], bool]:
+        """Delete local branches except active and 'develop'.
+
+        Returns (deleted_count, failures, skipped).
+        """
+        active_branch = next(
+            (branch for branch in repository.local_branches if branch.is_current),
+            None,
+        )
+        if active_branch is None:
+            if require_confirmation:
+                QMessageBox.warning(
+                    self,
+                    "Clean Branches Failed",
+                    f"Could not determine the active branch for {repository.name}.",
+                )
+            return 0, ["Could not determine active branch."], True
+
+        branches_to_delete = [
+            branch
+            for branch in repository.local_branches
+            if not branch.is_current and branch.name != "develop"
+        ]
+
+        if not branches_to_delete:
+            if require_confirmation:
+                self.statusBar().showMessage(
+                    f"{repository.name}: no local branches to clean."
+                )
+            return 0, [], True
+
+        if require_confirmation:
+            branch_names = "\n".join(f"- {branch.name}" for branch in branches_to_delete)
+            confirmation = QMessageBox.question(
+                self,
+                "Clean Branches",
+                (
+                    f"This will delete {len(branches_to_delete)} local branch(es) in {repository.name}.\n\n"
+                    f"Branches to delete:\n{branch_names}\n\n"
+                    "The active branch and any branch named 'develop' will be kept.\n"
+                    "Remote branches are not affected.\n\n"
+                    "Continue?"
+                ),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if confirmation != QMessageBox.StandardButton.Yes:
+                return 0, [], True
+
+        deleted_count = 0
+        failures: list[str] = []
+
+        for branch in branches_to_delete:
+            result = delete_branch(repository, branch.name, force=True)
+            if result.success:
+                deleted_count += 1
+                continue
+
+            error = result.error or result.output or "Unknown deletion error"
+            failures.append(f"{branch.name}: {error}")
+
+        return deleted_count, failures, False
+
     def _on_remote_branch_checked_out(
         self,
         repository: GitRepository | None,
@@ -510,6 +675,8 @@ class MainWindow(QMainWindow):
 
         if self._pull_all_action is not None:
             self._pull_all_action.setEnabled(False)
+        if self._clean_action is not None:
+            self._clean_action.setEnabled(False)
 
         self._repo_tree.clear_pull_statuses()
         with self._pull_results_lock:
@@ -545,6 +712,8 @@ class MainWindow(QMainWindow):
     def _on_pull_all_complete(self) -> None:
         if self._pull_all_action is not None:
             self._pull_all_action.setEnabled(True)
+        if self._clean_action is not None:
+            self._clean_action.setEnabled(True)
 
         with self._pull_results_lock:
             results = list(self._pull_results)
