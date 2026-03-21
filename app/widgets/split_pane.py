@@ -241,6 +241,9 @@ class CommitHistogramWidget(QWidget):
 
         width = self.width()
         height = self.height()
+        default_font = self.font()
+        painter.setFont(default_font)
+        font_metrics = painter.fontMetrics()
 
         if not self._commits_by_date:
             # Draw empty state
@@ -263,10 +266,10 @@ class CommitHistogramWidget(QWidget):
             max_commits = 1
 
         # Margins and dimensions
-        margin_left = 30
+        margin_left = max(34, font_metrics.horizontalAdvance(str(int(max_commits))) + 10)
         margin_right = 10
         margin_top = 10
-        margin_bottom = 30
+        margin_bottom = max(30, font_metrics.height() + 14)
 
         chart_width = width - margin_left - margin_right
         chart_height = height - margin_top - margin_bottom
@@ -318,36 +321,35 @@ class CommitHistogramWidget(QWidget):
 
         # Draw Y-axis labels (0, max_commits)
         painter.setPen(QPen(QColor(32, 32, 32), 1))
-        label_font = painter.font()
-        label_font.setPointSize(9)
-        painter.setFont(label_font)
+        painter.setFont(default_font)
+        label_height = font_metrics.height()
+        label_width = max(24, font_metrics.horizontalAdvance(str(int(max_commits))) + 4)
 
         # Bottom label (0)
         painter.drawText(
-            2, margin_top + chart_height - 8,
-            24, 16,
+            2, margin_top + chart_height - (label_height // 2),
+            label_width, label_height,
             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "0"
         )
         # Top label (max_commits)
         painter.drawText(
-            2, margin_top - 8,
-            24, 16,
+            2, margin_top - (label_height // 2),
+            label_width, label_height,
             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, str(int(max_commits))
         )
 
         # Draw month labels at bottom (every ~7 days or so)
         painter.setPen(QPen(QColor(32, 32, 32), 1))
-        date_font = painter.font()
-        date_font.setPointSize(8)
-        painter.setFont(date_font)
+        painter.setFont(default_font)
         for idx in range(0, num_days, 7):
             if idx < len(dates_range):
                 date = dates_range[idx]
                 label = date.strftime("%m-%d")
                 x = margin_left + (idx * (bar_width + spacing))
                 painter.drawText(
-                    int(x), height - 22,
-                    int(bar_width * 2), 18,
+                    int(x), height - font_metrics.height() - 4,
+                    max(int(bar_width * 2), font_metrics.horizontalAdvance(label) + 4),
+                    font_metrics.height() + 4,
                     Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop,
                     label
                 )
