@@ -1,0 +1,271 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QFont,
+    QIcon,
+    QPainter,
+    QPen,
+    QPixmap,
+    QStandardItem,
+    QStandardItemModel,
+)
+from PySide6.QtWidgets import QStyle, QTreeView, QVBoxLayout, QWidget
+
+from app.services.repo_scanner import GitBranch, GitRepository
+
+
+ITEM_KIND_ROLE = Qt.ItemDataRole.UserRole + 1
+REPOSITORY_ROLE = Qt.ItemDataRole.UserRole + 2
+BRANCH_ROLE = Qt.ItemDataRole.UserRole + 3
+PULL_STATUS_ROLE = Qt.ItemDataRole.UserRole + 4
+
+
+class RepoTreeWidget(QWidget):
+    selection_changed = Signal(object, object)
+    branch_double_clicked = Signal(object, object)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._model = QStandardItemModel(self)
+        self._model.setHorizontalHeaderLabels(["Git Repositories"])
+        self._root_directory: Path | None = None
+
+        self._tree = QTreeView(self)
+        self._tree.setModel(self._model)
+        self._tree.setHeaderHidden(False)
+        self._tree.setRootIsDecorated(True)
+        self._tree.setUniformRowHeights(True)
+        self._tree.setAlternatingRowColors(False)
+        self._tree.setMinimumWidth(260)
+        self._tree.selectionModel().currentChanged.connect(self._handle_current_changed)
+        self._tree.doubleClicked.connect(self._handle_double_clicked)
+
+        self._repo_icon = self.style().standardIcon(QStyle.StandardPixmap.SP_DirIcon)
+        self._active_branch_in_sync_icon = self._create_circle_icon("#2e7d32")
+        self._active_branch_behind_icon = self._create_circle_icon("#c62828")
+        self._active_branch_ahead_icon = self._create_circle_icon("#1565c0")
+        self._active_branch_unknown_icon = self._create_circle_icon("#616161")
+        self._local_branch_icon = self._create_circle_icon("#000000")
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self._tree)
+
+        self._show_empty_state("Browse for a directory to scan for Git repositories.")
+
+    def set_root_directory(self, directory: Path) -> None:
+        self._root_directory = directory
+
+    def begin_live_scan(self, directory: Path) -> None:
+        """Clear the tree and show a placeholder while a background scan runs."""
+        self._root_directory = directory
+        self._model.removeRows(0, self._model.rowCount())
+        item = QStandardItem("Scanning repositories\u2026")
+        item.setEditable(False)
+        item.setSelectable(False)
+        item.setData("placeholder", ITEM_KIND_ROLE)
+        self._model.appendRow(item)
+
+    def add_repository(self, repository: GitRepository) -> None:
+        """Append one repository in sorted order; called live during a background scan."""
+        # Remove the initial 'Scanning…' placeholder on first real result.
+        if self._model.rowCount() == 1:
+            first = self._model.item(0)
+            if first is not None and first.data(ITEM_KIND_ROLE) == "placeholder":
+                self._model.removeRow(0)
+
+        repo_item = QStandardItem(repository.name)
+        repo_item.setEditable(False)
+        repo_item.setToolTip(str(repository.path))
+        repo_item.setIcon(self._repo_icon)
+        repo_item.setData("repo", ITEM_KIND_ROLE)
+        repo_item.setData(repository, REPOSITORY_ROLE)
+
+        if not repository.local_branches:
+            empty_item = QStandardItem("No local branches")
+            empty_item.setEditable(False)
+            empty_item.setSelectable(False)
+            empty_item.setToolTip(str(repository.path))
+            empty_item.setData("placeholder", ITEM_KIND_ROLE)
+            repo_item.appendRow(empty_item)
+        else:
+            for branch in repository.local_branches:
+                repo_item.appendRow(self._build_branch_item(branch, repository))
+
+        # Insert at the correct alphabetical position.
+        key = (repository.name.lower(), str(repository.path).lower())
+        insert_row = self._model.rowCount()
+        for row in range(self._model.rowCount()):
+            existing = self._model.item(row)
+            if existing is None:
+                continue
+            existing_repo: GitRepository | None = existing.data(REPOSITORY_ROLE)
+            if existing_repo is None:
+                continue
+            if key < (existing_repo.name.lower(), str(existing_repo.path).lower()):
+                insert_row = row
+                break
+
+        self._model.insertRow(insert_row, repo_item)
+        self._tree.expand(self._model.indexFromItem(repo_item))
+        self._tree.resizeColumnToContents(0)
+
+    def set_pull_status(self, repository_path: Path, status: str) -> None:
+        """Update the pull-status label for the matching repo row (thread-safe via Qt signal)."""
+        for row in range(self._model.rowCount()):
+            item = self._model.item(row)
+            if item is None:
+                continue
+            repo: GitRepository | None = item.data(REPOSITORY_ROLE)
+            if repo is not None and repo.path == repository_path:
+                item.setData(status, PULL_STATUS_ROLE)
+                self._refresh_repo_label(item)
+                break
+
+    def clear_pull_statuses(self) -> None:
+        for row in range(self._model.rowCount()):
+            item = self._model.item(row)
+            if item is None:
+                continue
+            item.setData(None, PULL_STATUS_ROLE)
+            self._refresh_repo_label(item)
+
+    def _refresh_repo_label(self, item: QStandardItem) -> None:
+        repo: GitRepository | None = item.data(REPOSITORY_ROLE)
+        if repo is None:
+            return
+        status: str | None = item.data(PULL_STATUS_ROLE)
+        label = repo.name if not status else f"{repo.name}  [{status}]"
+        item.setText(label)
+        self._tree.resizeColumnToContents(0)
+
+    def set_repositories(self, repositories: list[GitRepository]) -> None:
+        self._model.removeRows(0, self._model.rowCount())
+
+        if not repositories:
+            if self._root_directory is None:
+                self._show_empty_state("Browse for a directory to scan for Git repositories.")
+            else:
+                self._show_empty_state(f"No Git repositories found in {self._root_directory}")
+            return
+
+        for repository in repositories:
+            repo_item = QStandardItem(repository.name)
+            repo_item.setEditable(False)
+            repo_item.setToolTip(str(repository.path))
+            repo_item.setIcon(self._repo_icon)
+            repo_item.setData("repo", ITEM_KIND_ROLE)
+            repo_item.setData(repository, REPOSITORY_ROLE)
+
+            if not repository.local_branches:
+                empty_item = QStandardItem("No local branches")
+                empty_item.setEditable(False)
+                empty_item.setSelectable(False)
+                empty_item.setToolTip(str(repository.path))
+                empty_item.setData("placeholder", ITEM_KIND_ROLE)
+                repo_item.appendRow(empty_item)
+            else:
+                for branch in repository.local_branches:
+                    repo_item.appendRow(self._build_branch_item(branch, repository))
+
+            self._model.appendRow(repo_item)
+
+        self._tree.expandAll()
+        self._tree.resizeColumnToContents(0)
+
+    def _show_empty_state(self, message: str) -> None:
+        self._model.removeRows(0, self._model.rowCount())
+        item = QStandardItem(message)
+        item.setEditable(False)
+        item.setSelectable(False)
+        item.setData("placeholder", ITEM_KIND_ROLE)
+        self._model.appendRow(item)
+
+    def _build_branch_item(self, branch: GitBranch, repository: GitRepository) -> QStandardItem:
+        branch_label = branch.name
+        if branch.is_current:
+            branch_label = f"{branch_label} [active]"
+
+        item = QStandardItem(branch_label)
+        item.setEditable(False)
+        item.setToolTip(f"{repository.path} :: {branch.name}")
+        item.setData("branch", ITEM_KIND_ROLE)
+        item.setData(repository, REPOSITORY_ROLE)
+        item.setData(branch, BRANCH_ROLE)
+        item.setIcon(self._branch_icon(branch))
+
+        if branch.is_current:
+            font = QFont(item.font())
+            font.setBold(True)
+            item.setFont(font)
+            item.setForeground(QBrush(QColor("#0b6e4f")))
+
+        return item
+
+    def _handle_current_changed(self, current, previous) -> None:
+        del previous
+
+        if not current.isValid():
+            self.selection_changed.emit(None, None)
+            return
+
+        item = self._model.itemFromIndex(current)
+        item_kind = item.data(ITEM_KIND_ROLE)
+        if item_kind == "repo":
+            self.selection_changed.emit(item.data(REPOSITORY_ROLE), None)
+            return
+
+        if item_kind == "branch":
+            self.selection_changed.emit(
+                item.data(REPOSITORY_ROLE),
+                item.data(BRANCH_ROLE),
+            )
+            return
+
+        self.selection_changed.emit(None, None)
+
+    def _handle_double_clicked(self, index) -> None:
+        if not index.isValid():
+            return
+
+        item = self._model.itemFromIndex(index)
+        if item.data(ITEM_KIND_ROLE) != "branch":
+            return
+
+        self.branch_double_clicked.emit(
+            item.data(REPOSITORY_ROLE),
+            item.data(BRANCH_ROLE),
+        )
+
+    def _branch_icon(self, branch: GitBranch):
+        if branch.is_current:
+            if branch.sync_status == "in_sync":
+                return self._active_branch_in_sync_icon
+
+            if branch.sync_status == "behind":
+                return self._active_branch_behind_icon
+
+            if branch.sync_status == "ahead":
+                return self._active_branch_ahead_icon
+
+            return self._active_branch_unknown_icon
+
+        return self._local_branch_icon
+
+    def _create_circle_icon(self, color: str) -> QIcon:
+        pixmap = QPixmap(12, 12)
+        pixmap.fill(Qt.GlobalColor.transparent)
+
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(QPen(Qt.PenStyle.NoPen))
+        painter.setBrush(QBrush(QColor(color)))
+        painter.drawEllipse(3, 3, 6, 6)
+        painter.end()
+
+        return QIcon(pixmap)

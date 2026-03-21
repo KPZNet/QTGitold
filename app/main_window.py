@@ -1,0 +1,390 @@
+from __future__ import annotations
+
+from pathlib import Path
+import threading
+
+from PySide6.QtCore import Qt, Signal, QObject
+from PySide6.QtGui import QAction, QCloseEvent
+from PySide6.QtWidgets import (
+    QFileDialog,
+    QLineEdit,
+    QMainWindow,
+    QMessageBox,
+    QMenu,
+    QSplitter,
+    QToolButton,
+)
+
+from app.services.app_settings import AppSettings
+from app.services.repo_scanner import (
+    GitBranch,
+    GitRepository,
+    PullResult,
+    checkout_branch,
+    find_git_repositories,
+    pull_repository,
+    scan_repositories_live,
+)
+from app.widgets.repo_tree import RepoTreeWidget
+from app.widgets.split_pane import RightSplitPane
+
+
+class _PullSignals(QObject):
+    """Carries cross-thread signals for the Pull All operation."""
+    progress = Signal(object, str)   # (repository_path: Path, status: str)
+    all_done = Signal()
+
+
+class _RefreshSignals(QObject):
+    """Carries cross-thread signals for the live Refresh scan."""
+    repo_scanned = Signal(object)   # GitRepository
+    scan_complete = Signal(object)  # RepoScanResult
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, start_directory: Path) -> None:
+        super().__init__()
+        self._settings = AppSettings()
+        self._current_directory = self._settings.load_last_directory(start_directory)
+        self._recent_directories: list[Path] = self._settings.recent_directories()
+        self._repo_tree = RepoTreeWidget()
+        self._right_pane = RightSplitPane()
+        self._recent_menu = QMenu("Recent", self)
+        self._main_splitter: QSplitter | None = None
+        self._directory_display: QLineEdit | None = None
+        self._refresh_action: QAction | None = None
+        self._pull_all_action: QAction | None = None
+        self._latest_repositories: list[GitRepository] = []
+        self._pull_signals = _PullSignals()
+        self._pull_results: list[PullResult] = []
+        self._pull_results_lock = threading.Lock()
+        self._refresh_signals = _RefreshSignals()
+        self._pull_signals.progress.connect(self._repo_tree.set_pull_status)
+        self._pull_signals.all_done.connect(self._on_pull_all_complete)
+        self._refresh_signals.repo_scanned.connect(self._on_repo_scanned)
+        self._refresh_signals.scan_complete.connect(self._on_scan_complete)
+        self._repo_tree.selection_changed.connect(self._handle_tree_selection)
+        self._repo_tree.branch_double_clicked.connect(self._handle_branch_double_click)
+
+        self.setWindowTitle("QTGit")
+        self.resize(1280, 780)
+
+        self._build_toolbar()
+        self._build_layout()
+        self._restore_window_state()
+        self._refresh_recent_menu()
+        self._scan_directory(self._current_directory, remember_directory=False)
+
+    def _build_toolbar(self) -> None:
+        toolbar = self.addToolBar("Main")
+        toolbar.setMovable(False)
+
+        browse_action = QAction("Browse", self)
+        browse_action.triggered.connect(self._browse_for_directory)
+        toolbar.addAction(browse_action)
+
+        recent_button = QToolButton(self)
+        recent_button.setText("Recent")
+        recent_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        recent_button.setMenu(self._recent_menu)
+        toolbar.addWidget(recent_button)
+
+        self._directory_display = QLineEdit(self)
+        self._directory_display.setReadOnly(True)
+        self._directory_display.setMinimumWidth(360)
+        self._directory_display.setToolTip("Current browse directory")
+        toolbar.addWidget(self._directory_display)
+
+        self._refresh_action = QAction("Refresh", self)
+        self._refresh_action.setToolTip("Re-scan repositories and update sync status")
+        self._refresh_action.triggered.connect(self._refresh_repositories)
+        toolbar.addAction(self._refresh_action)
+
+        self._pull_all_action = QAction("Pull All", self)
+        self._pull_all_action.setToolTip("Pull latest for every repository's active branch (parallel)")
+        self._pull_all_action.triggered.connect(self._pull_all)
+        toolbar.addAction(self._pull_all_action)
+
+        about_action = QAction("About", self)
+        about_action.triggered.connect(self._show_about)
+        toolbar.addAction(about_action)
+
+    def _build_layout(self) -> None:
+        self._main_splitter = QSplitter(Qt.Orientation.Horizontal, self)
+        self._main_splitter.addWidget(self._repo_tree)
+        self._main_splitter.addWidget(self._right_pane)
+        self._main_splitter.setCollapsible(0, False)
+        self._main_splitter.setCollapsible(1, False)
+        self._main_splitter.setStretchFactor(0, 0)
+        self._main_splitter.setStretchFactor(1, 1)
+        self._main_splitter.setSizes([340, 940])
+
+        self.setCentralWidget(self._main_splitter)
+
+        self.statusBar().showMessage("Select a directory to browse Git repositories")
+
+    def _browse_for_directory(self) -> None:
+        directory = QFileDialog.getExistingDirectory(
+            self,
+            "Choose Directory",
+            str(self._current_directory),
+        )
+        if not directory:
+            return
+
+        self._scan_directory(Path(directory), remember_directory=True)
+
+    def _refresh_repositories(self) -> None:
+        if self._refresh_action is not None:
+            self._refresh_action.setEnabled(False)
+        if self._pull_all_action is not None:
+            self._pull_all_action.setEnabled(False)
+        self.statusBar().showMessage("Refreshing repositories\u2026")
+        self._repo_tree.begin_live_scan(self._current_directory)
+
+        def on_repo_scanned(repo: GitRepository) -> None:
+            self._refresh_signals.repo_scanned.emit(repo)
+
+        def on_complete(result: RepoScanResult) -> None:
+            self._refresh_signals.scan_complete.emit(result)
+
+        thread = threading.Thread(
+            target=scan_repositories_live,
+            args=(self._current_directory, on_repo_scanned, on_complete),
+            daemon=True,
+        )
+        thread.start()
+
+    def _on_repo_scanned(self, repo: GitRepository) -> None:
+        self._repo_tree.add_repository(repo)
+
+    def _on_scan_complete(self, result: RepoScanResult) -> None:
+        self._latest_repositories = result.repositories
+        self._right_pane.update_context(self._current_directory, result)
+
+        if self._refresh_action is not None:
+            self._refresh_action.setEnabled(True)
+        if self._pull_all_action is not None:
+            self._pull_all_action.setEnabled(True)
+
+        if result.error_message:
+            self.statusBar().showMessage(result.error_message)
+            return
+
+        repo_count = len(result.repositories)
+        in_sync = sum(
+            1 for repo in result.repositories
+            if any(b.is_current and b.sync_status == "in_sync" for b in repo.local_branches)
+        )
+        behind = sum(
+            1 for repo in result.repositories
+            if any(b.is_current and b.sync_status == "behind" for b in repo.local_branches)
+        )
+        self.statusBar().showMessage(
+            f"{repo_count} repositories \u2014 {in_sync} in sync, {behind} behind upstream"
+        )
+
+    def _restore_recent_directory(self, directory: Path) -> None:
+        self._scan_directory(directory, remember_directory=True)
+
+    def _scan_directory(self, directory: Path, remember_directory: bool) -> None:
+        normalized_directory = directory.expanduser().resolve()
+        self._current_directory = normalized_directory
+        self._update_directory_display()
+
+        if remember_directory:
+            self._recent_directories = self._settings.save_browsed_directory(
+                normalized_directory
+            )
+            self._refresh_recent_menu()
+
+        result = find_git_repositories(normalized_directory)
+        self._latest_repositories = result.repositories
+        self._repo_tree.set_root_directory(normalized_directory)
+        self._repo_tree.clear_pull_statuses()
+        self._repo_tree.set_repositories(result.repositories)
+        self._right_pane.update_context(normalized_directory, result)
+
+        if result.error_message:
+            self.statusBar().showMessage(result.error_message)
+            return
+
+        repo_count = len(result.repositories)
+        in_sync = sum(
+            1 for repo in result.repositories
+            if any(b.is_current and b.sync_status == "in_sync" for b in repo.local_branches)
+        )
+        behind = sum(
+            1 for repo in result.repositories
+            if any(b.is_current and b.sync_status == "behind" for b in repo.local_branches)
+        )
+        self.statusBar().showMessage(
+            f"{repo_count} repositories \u2014 {in_sync} in sync, {behind} behind upstream"
+        )
+
+    def _handle_tree_selection(
+        self,
+        repository: GitRepository | None,
+        branch: GitBranch | None,
+    ) -> None:
+        self._right_pane.show_selection(repository, branch)
+
+    def _handle_branch_double_click(
+        self,
+        repository: GitRepository | None,
+        branch: GitBranch | None,
+    ) -> None:
+        if repository is None or branch is None:
+            return
+
+        if branch.is_current:
+            self.statusBar().showMessage(f"{repository.name}: {branch.name} is already active.")
+            return
+
+        result = checkout_branch(repository, branch.name)
+        if result.success:
+            self.statusBar().showMessage(
+                f"{repository.name}: switched to {branch.name}."
+            )
+            self._scan_directory(self._current_directory, remember_directory=False)
+            return
+
+        error = result.error or result.output or "Unknown checkout error"
+        self.statusBar().showMessage(
+            f"{repository.name}: failed to switch to {branch.name}."
+        )
+        QMessageBox.warning(
+            self,
+            "Branch Switch Failed",
+            f"Could not switch to branch '{branch.name}' in {repository.path}.\n\n{error}",
+        )
+
+    def _pull_all(self) -> None:
+        if not self._latest_repositories:
+            self.statusBar().showMessage("No repositories to pull.")
+            return
+
+        repos_with_upstream = [
+            repo for repo in self._latest_repositories
+            if any(b.is_current and b.upstream for b in repo.local_branches)
+        ]
+
+        if not repos_with_upstream:
+            self.statusBar().showMessage("No repositories have an active branch tracking an upstream.")
+            return
+
+        if self._pull_all_action is not None:
+            self._pull_all_action.setEnabled(False)
+
+        self._repo_tree.clear_pull_statuses()
+        with self._pull_results_lock:
+            self._pull_results.clear()
+        self.statusBar().showMessage(
+            f"Pulling {len(repos_with_upstream)} repositories…"
+        )
+
+        remaining = [len(repos_with_upstream)]
+        remaining_lock = threading.Lock()
+
+        def on_progress(repo: GitRepository, status: str) -> None:
+            self._pull_signals.progress.emit(repo.path, status)
+
+        def worker(repo: GitRepository) -> None:
+            result = pull_repository(repo, on_progress)
+            with self._pull_results_lock:
+                self._pull_results.append(result)
+            with remaining_lock:
+                remaining[0] -= 1
+                done = remaining[0] == 0
+            if done:
+                self._pull_signals.all_done.emit()
+
+        for repository in repos_with_upstream:
+            thread = threading.Thread(
+                target=worker,
+                args=(repository,),
+                daemon=True,
+            )
+            thread.start()
+
+    def _on_pull_all_complete(self) -> None:
+        if self._pull_all_action is not None:
+            self._pull_all_action.setEnabled(True)
+
+        with self._pull_results_lock:
+            results = list(self._pull_results)
+
+        success_count = sum(1 for r in results if r.success)
+        fail_count = len(results) - success_count
+        if fail_count == 0:
+            self.statusBar().showMessage(
+                f"Pull All complete: {success_count} repositories updated successfully."
+            )
+        else:
+            self.statusBar().showMessage(
+                f"Pull All complete: {success_count} succeeded, {fail_count} failed. Check tree for details."
+            )
+
+        # Refresh tree so sync indicators are up-to-date after pulls.
+        self._scan_directory(self._current_directory, remember_directory=False)
+
+    def _refresh_recent_menu(self) -> None:
+        self._recent_menu.clear()
+
+        if not self._recent_directories:
+            empty_action = self._recent_menu.addAction("No saved locations")
+            empty_action.setEnabled(False)
+            clear_action = self._recent_menu.addAction("Clear Recent")
+            clear_action.setEnabled(False)
+            return
+
+        for directory in self._recent_directories:
+            action = self._recent_menu.addAction(str(directory))
+            action.triggered.connect(
+                lambda checked=False, path=directory: self._restore_recent_directory(path)
+            )
+
+        self._recent_menu.addSeparator()
+        clear_action = self._recent_menu.addAction("Clear Recent")
+        clear_action.triggered.connect(self._clear_recent_directories)
+
+    def _clear_recent_directories(self) -> None:
+        self._settings.clear_recent_directories()
+        self._recent_directories = []
+        self._refresh_recent_menu()
+        self.statusBar().showMessage("Saved recent directories cleared")
+
+    def _update_directory_display(self) -> None:
+        if self._directory_display is None:
+            return
+
+        self._directory_display.setText(str(self._current_directory))
+        self._directory_display.setCursorPosition(0)
+
+    def _restore_window_state(self) -> None:
+        geometry = self._settings.load_window_geometry()
+        if geometry is not None:
+            self.restoreGeometry(geometry)
+
+        if self._main_splitter is not None:
+            main_splitter_sizes = self._settings.load_main_splitter_sizes()
+            if main_splitter_sizes is not None:
+                self._main_splitter.setSizes(main_splitter_sizes)
+
+        right_splitter_sizes = self._settings.load_right_splitter_sizes()
+        if right_splitter_sizes is not None:
+            self._right_pane.setSizes(right_splitter_sizes)
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        self._settings.save_window_geometry(self.saveGeometry())
+        if self._main_splitter is not None:
+            self._settings.save_main_splitter_sizes(self._main_splitter.sizes())
+        self._settings.save_right_splitter_sizes(self._right_pane.sizes())
+        super().closeEvent(event)
+
+    def _show_about(self) -> None:
+        QMessageBox.information(
+            self,
+            "About QTGit",
+            "QTGit is a PySide6 desktop shell for browsing directories, restoring recent locations, and listing Git repositories.",
+        )
