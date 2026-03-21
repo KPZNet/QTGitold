@@ -80,3 +80,6 @@ Thumbs.db
 # Pycharm
 *.pyc
 __pycache__/
+_pychache_/
+
+

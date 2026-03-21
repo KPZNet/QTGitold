@@ -58,6 +58,13 @@ class CommitListPanel(QFrame):
         self._table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         self._table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self._table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        self._table.setStyleSheet(
+            "QTableWidget::item:hover {"
+            "background-color: transparent;"
+            "color: palette(text);"
+            "}"
+        )
+        self._table.cellClicked.connect(self._handle_cell_clicked)
 
         layout = QVBoxLayout(self)
         layout.addWidget(self._title_label)
@@ -79,6 +86,10 @@ class CommitListPanel(QFrame):
                 self._table.setItem(row, col, QTableWidgetItem(value))
 
         self._table.clearSelection()
+
+    def _handle_cell_clicked(self, row: int, column: int) -> None:
+        del column
+        self._table.selectRow(row)
 
 
 class RightSplitPane(QSplitter):
