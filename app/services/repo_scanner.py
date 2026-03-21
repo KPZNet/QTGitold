@@ -291,6 +291,9 @@ def _read_branch_sync_status(
     if behind_count == 0 and ahead_count == 0:
         return "in_sync", behind_count, ahead_count
 
+    if behind_count > 0 and ahead_count > 0:
+        return "diverged", behind_count, ahead_count
+
     if behind_count > 0:
         return "behind", behind_count, ahead_count
 

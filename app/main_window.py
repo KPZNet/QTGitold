@@ -182,7 +182,7 @@ class MainWindow(QMainWindow):
         )
         behind = sum(
             1 for repo in result.repositories
-            if any(b.is_current and b.sync_status == "behind" for b in repo.local_branches)
+            if any(b.is_current and b.sync_status in {"behind", "diverged"} for b in repo.local_branches)
         )
         self.statusBar().showMessage(
             f"{repo_count} repositories \u2014 {in_sync} in sync, {behind} behind upstream"
@@ -220,7 +220,7 @@ class MainWindow(QMainWindow):
         )
         behind = sum(
             1 for repo in result.repositories
-            if any(b.is_current and b.sync_status == "behind" for b in repo.local_branches)
+            if any(b.is_current and b.sync_status in {"behind", "diverged"} for b in repo.local_branches)
         )
         self.statusBar().showMessage(
             f"{repo_count} repositories \u2014 {in_sync} in sync, {behind} behind upstream"

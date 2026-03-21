@@ -52,6 +52,7 @@ class RepoTreeWidget(QWidget):
         self._active_branch_in_sync_icon = self._create_circle_icon("#2e7d32")
         self._active_branch_behind_icon = self._create_circle_icon("#c62828")
         self._active_branch_ahead_icon = self._create_circle_icon("#1565c0")
+        self._active_branch_diverged_icon = self._create_split_circle_icon("#1565c0", "#c62828")
         self._active_branch_unknown_icon = self._create_circle_icon("#616161")
         self._local_branch_icon = self._create_circle_icon("#000000")
 
@@ -280,6 +281,9 @@ class RepoTreeWidget(QWidget):
             if branch.sync_status == "ahead":
                 return self._active_branch_ahead_icon
 
+            if branch.sync_status == "diverged":
+                return self._active_branch_diverged_icon
+
             return self._active_branch_unknown_icon
 
         return self._local_branch_icon
@@ -299,4 +303,37 @@ class RepoTreeWidget(QWidget):
         painter.drawEllipse(offset, offset, circle_diameter, circle_diameter)
         painter.end()
 
+        return QIcon(pixmap)
+
+    def _create_split_circle_icon(self, left_color: str, right_color: str) -> QIcon:
+        icon_size = 14
+        circle_diameter = 10
+        offset = (icon_size - circle_diameter) // 2
+
+        pixmap = QPixmap(icon_size, icon_size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(QPen(Qt.PenStyle.NoPen))
+
+        # Clip each half so the two fills form a single split circle icon.
+        painter.save()
+        painter.setClipRect(offset, offset, circle_diameter // 2, circle_diameter)
+        painter.setBrush(QBrush(QColor(left_color)))
+        painter.drawEllipse(offset, offset, circle_diameter, circle_diameter)
+        painter.restore()
+
+        painter.save()
+        painter.setClipRect(
+            offset + circle_diameter // 2,
+            offset,
+            circle_diameter - (circle_diameter // 2),
+            circle_diameter,
+        )
+        painter.setBrush(QBrush(QColor(right_color)))
+        painter.drawEllipse(offset, offset, circle_diameter, circle_diameter)
+        painter.restore()
+
+        painter.end()
         return QIcon(pixmap)

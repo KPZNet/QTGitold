@@ -317,6 +317,9 @@ class RightSplitPane(QSplitter):
         if branch.sync_status == "behind":
             return "Behind upstream"
 
+        if branch.sync_status == "diverged":
+            return "Diverged from upstream"
+
         if branch.upstream:
             return "Unknown"
 
