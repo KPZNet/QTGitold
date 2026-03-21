@@ -465,13 +465,13 @@ class RightSplitPane(QSplitter):
 
         if branch is None:
             self._show_top_only_html(self._build_repository_details(repository))
-            commits = self._recent_commit_rows(repository.path, "HEAD", 30)
-            context_label = f"{repository.name} - HEAD"
+            commits = self._recent_commit_rows_all_branches(repository.path, 30)
+            context_label = f"{repository.name} - all branches (latest 30)"
             self._selected_repository_path = repository.path
             self._selected_context_label = context_label
             self._commit_files_panel.show_files([], COMMIT_FILES_EMPTY_TEXT)
             self._commits_panel.show_commits(commits, context_label)
-            commits_by_date = self._commit_frequency_data(repository.path, "HEAD")
+            commits_by_date = self._commit_frequency_data_all_branches(repository.path)
             self._commit_histogram_panel.show_histogram(commits_by_date)
             return
 
@@ -990,6 +990,60 @@ class RightSplitPane(QSplitter):
 
         lines = [line for line in output.splitlines() if line.strip()]
         return lines
+
+    def _recent_commit_rows_all_branches(
+        self,
+        repository_path: Path,
+        limit: int,
+    ) -> list[tuple[str, str, str, str]]:
+        output = self._run_git_command(
+            repository_path,
+            "log",
+            "--all",
+            "-n",
+            str(limit),
+            "--date=short",
+            "--pretty=format:%h%x1f%ad%x1f%an%x1f%s",
+        )
+        if output is None:
+            return []
+
+        rows: list[tuple[str, str, str, str]] = []
+        for line in output.splitlines():
+            if not line.strip():
+                continue
+
+            parts = line.split("\x1f", maxsplit=3)
+            if len(parts) != 4:
+                continue
+
+            sha, date, author, subject = [part.strip() for part in parts]
+            rows.append((sha or "-", date or "-", author or "-", subject or "-"))
+
+        return rows
+
+    def _commit_frequency_data_all_branches(
+        self,
+        repository_path: Path,
+    ) -> dict[str, int]:
+        output = self._run_git_command(
+            repository_path,
+            "log",
+            "--all",
+            "--since=30 days ago",
+            "--date=short",
+            "--pretty=format:%ad",
+        )
+        if output is None:
+            return {}
+
+        commits_by_date: dict[str, int] = {}
+        for date_str in output.splitlines():
+            date_str = date_str.strip()
+            if date_str:
+                commits_by_date[date_str] = commits_by_date.get(date_str, 0) + 1
+
+        return commits_by_date
 
     def _recent_commit_rows(
         self,
