@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QDialog,
     QHeaderView,
+    QHBoxLayout,
     QLabel,
     QMessageBox,
     QPushButton,
@@ -43,23 +44,22 @@ class RemotesDialog(QDialog):
 
         # Table for remote branches
         self._table = QTableWidget(self)
-        self._table.setColumnCount(5)
+        self._table.setColumnCount(4)
         self._table.setHorizontalHeaderLabels([
             "Branch",
-            "Commit SHA",
             "Commit Date",
             "Author",
             "Subject",
         ])
         self._table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self._table.setAlternatingRowColors(True)
+        self._table.setAlternatingRowColors(False)
         self._table.horizontalHeader().setStretchLastSection(True)
-        self._table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        self._table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         layout.addWidget(self._table)
 
         # Buttons
-        button_layout = QVBoxLayout()
+        button_layout = QHBoxLayout()
 
         checkout_button = QPushButton("Checkout as Local Branch", self)
         checkout_button.clicked.connect(self._on_checkout_clicked)
@@ -95,25 +95,20 @@ class RemotesDialog(QDialog):
             branch_item.setFlags(branch_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
             self._table.setItem(row, 0, branch_item)
 
-            # Commit SHA (abbreviated)
-            sha_item = QTableWidgetItem(remote_branch.commit_sha or "")
-            sha_item.setFlags(sha_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-            self._table.setItem(row, 1, sha_item)
-
             # Commit date
             date_item = QTableWidgetItem(remote_branch.commit_date or "")
             date_item.setFlags(date_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-            self._table.setItem(row, 2, date_item)
+            self._table.setItem(row, 1, date_item)
 
             # Author
             author_item = QTableWidgetItem(remote_branch.author or "")
             author_item.setFlags(author_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-            self._table.setItem(row, 3, author_item)
+            self._table.setItem(row, 2, author_item)
 
             # Commit subject
             subject_item = QTableWidgetItem(remote_branch.commit_subject or "")
             subject_item.setFlags(subject_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-            self._table.setItem(row, 4, subject_item)
+            self._table.setItem(row, 3, subject_item)
 
         # Auto-resize columns to fit content
         for col in range(self._table.columnCount() - 1):
@@ -154,5 +149,3 @@ class RemotesDialog(QDialog):
                 "Checkout Failed",
                 f"Failed to check out '{remote_branch.name}'.\n\n{error}",
             )
-
-
