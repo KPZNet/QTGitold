@@ -207,7 +207,12 @@ class RepoTreeWidget(QWidget):
         item.setData("branch", ITEM_KIND_ROLE)
         item.setData(repository, REPOSITORY_ROLE)
         item.setData(branch, BRANCH_ROLE)
-        item.setIcon(icon if branch.is_current else self._cached_icon_with_opacity(icon, 0.5))
+
+        # Active branches use the sync status icon; non-active branches use light gray circle
+        if branch.is_current:
+            item.setIcon(icon)
+        else:
+            item.setIcon(self._local_branch_icon)
 
         if branch.is_current:
             font = QFont(item.font())
