@@ -351,16 +351,41 @@ class MainWindow(QMainWindow):
         if repository is None or branch is None:
             return
 
-        # Prevent deleting the current branch
+        # If deleting the current branch, attempt to switch to "develop" first
         if branch.is_current:
-            QMessageBox.warning(
-                self,
-                "Cannot Delete Active Branch",
-                f"Cannot delete '{branch.name}' as it is the currently active branch in {repository.name}.\n"
-                f"Please checkout a different branch first.",
+            develop_branch = next(
+                (b for b in repository.local_branches if b.name == "develop"),
+                None,
             )
-            return
-
+            
+            if develop_branch is None:
+                QMessageBox.warning(
+                    self,
+                    "Cannot Delete Active Branch",
+                    f"Cannot delete '{branch.name}' as it is the currently active branch in {repository.name}.\n"
+                    f"No 'develop' branch found to switch to automatically.\n"
+                    f"Please checkout a different branch first.",
+                )
+                return
+            
+            # Attempt to switch to develop branch
+            checkout_result = checkout_branch(repository, "develop")
+            if not checkout_result.success:
+                error = checkout_result.error or checkout_result.output or "Unknown checkout error"
+                QMessageBox.warning(
+                    self,
+                    "Cannot Delete Active Branch",
+                    f"Cannot delete '{branch.name}' as it is the currently active branch in {repository.name}.\n"
+                    f"Failed to automatically switch to 'develop' branch.\n\n{error}",
+                )
+                return
+            
+            # Successfully switched to develop
+            self.statusBar().showMessage(
+                f"{repository.name}: automatically switched to develop branch."
+            )
+            # Continue with deletion dialog below
+        
         # Create custom dialog with force delete checkbox
         dialog = QDialog(self)
         dialog.setWindowTitle("Delete Local Branch")
