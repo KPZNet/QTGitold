@@ -50,7 +50,7 @@ class RepoTreeWidget(QWidget):
         self._tree.customContextMenuRequested.connect(self._show_context_menu)
 
         self._repo_icon = self.style().standardIcon(QStyle.StandardPixmap.SP_DirIcon)
-        self._active_branch_in_sync_icon = self._create_circle_icon("#616161")  # Gray circle
+        self._active_branch_in_sync_icon = self._create_circle_icon("#2e7d32")  # Green circle
         self._active_branch_behind_icon = self._create_down_arrow_icon("#c62828")  # Red down arrow
         self._active_branch_ahead_icon = self._create_up_arrow_icon("#1565c0")  # Blue up arrow
         self._active_branch_diverged_icon = self._create_both_arrows_icon("#1565c0", "#c62828")  # Both arrows
