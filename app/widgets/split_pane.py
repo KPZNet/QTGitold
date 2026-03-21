@@ -4,7 +4,7 @@ from pathlib import Path
 import shutil
 import subprocess
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QFrame,
     QHeaderView,
@@ -21,6 +21,7 @@ from app.services.repo_scanner import GitBranch, GitRepository, RepoScanResult
 
 
 COMMIT_LIST_EMPTY_TEXT = "Select a repository or branch to view commit history."
+COMMIT_FILES_EMPTY_TEXT = "Select a commit to view changed files."
 
 
 class InfoPanel(QFrame):
@@ -41,6 +42,8 @@ class InfoPanel(QFrame):
 
 
 class CommitListPanel(QFrame):
+    commit_selected = Signal(str)
+
     def __init__(self, title: str) -> None:
         super().__init__()
         self.setFrameShape(QFrame.Shape.StyledPanel)
@@ -91,22 +94,79 @@ class CommitListPanel(QFrame):
         del column
         self._table.selectRow(row)
 
+        sha_item = self._table.item(row, 0)
+        if sha_item is None:
+            return
+
+        commit_sha = sha_item.text().strip()
+        if commit_sha:
+            self.commit_selected.emit(commit_sha)
+
+
+class CommitFilesPanel(QFrame):
+    def __init__(self, title: str) -> None:
+        super().__init__()
+        self.setFrameShape(QFrame.Shape.StyledPanel)
+        self._title_label = QLabel(title, self)
+        self._context_label = QLabel(self)
+        self._table = QTableWidget(self)
+        self._table.setColumnCount(4)
+        self._table.setHorizontalHeaderLabels(["Status", "Added", "Deleted", "Path"])
+        self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self._table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self._table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self._table.setAlternatingRowColors(True)
+        self._table.verticalHeader().setVisible(False)
+        self._table.horizontalHeader().setStretchLastSection(True)
+        self._table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self._table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self._table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(self._title_label)
+        layout.addWidget(self._context_label)
+        layout.addWidget(self._table)
+
+        self.show_files([], COMMIT_FILES_EMPTY_TEXT)
+
+    def show_files(
+        self,
+        files: list[tuple[str, str, str, str]],
+        context_text: str,
+    ) -> None:
+        self._context_label.setText(context_text)
+        self._table.setRowCount(len(files))
+
+        for row, file_row in enumerate(files):
+            for col, value in enumerate(file_row):
+                self._table.setItem(row, col, QTableWidgetItem(value))
+
+        self._table.clearSelection()
+
 
 class RightSplitPane(QSplitter):
     def __init__(self) -> None:
         super().__init__(Qt.Orientation.Vertical)
         self._summary_panel = InfoPanel("Details")
         self._commits_panel = CommitListPanel("Recent Commits (Last 30)")
+        self._commit_files_panel = CommitFilesPanel("Files In Selected Commit")
         self._latest_result: RepoScanResult | None = None
+        self._selected_repository_path: Path | None = None
+        self._selected_context_label = ""
+
+        self._commits_panel.commit_selected.connect(self._handle_commit_selected)
 
         self.addWidget(self._summary_panel)
         self.addWidget(self._commits_panel)
+        self.addWidget(self._commit_files_panel)
         self.setCollapsible(0, False)
         self.setCollapsible(1, False)
-        self.setSizes([420, 260])
+        self.setCollapsible(2, False)
+        self.setSizes([360, 250, 190])
 
         self._summary_panel.set_body("Choose a directory from the toolbar to begin.")
         self._commits_panel.show_commits([], COMMIT_LIST_EMPTY_TEXT)
+        self._commit_files_panel.show_files([], COMMIT_FILES_EMPTY_TEXT)
 
     def update_context(self, directory: Path, result: RepoScanResult) -> None:
         self._latest_result = result
@@ -121,6 +181,9 @@ class RightSplitPane(QSplitter):
             details_text = result.error_message
             self._show_top_only(f"{summary_text}\n\n{details_text}")
             self._commits_panel.show_commits([], "Commit history unavailable due to scan error.")
+            self._commit_files_panel.show_files([], COMMIT_FILES_EMPTY_TEXT)
+            self._selected_repository_path = None
+            self._selected_context_label = ""
             return
 
         if not result.repositories:
@@ -129,11 +192,17 @@ class RightSplitPane(QSplitter):
             )
             self._show_top_only(f"{summary_text}\n\n{details_text}")
             self._commits_panel.show_commits([], "No repositories found.")
+            self._commit_files_panel.show_files([], COMMIT_FILES_EMPTY_TEXT)
+            self._selected_repository_path = None
+            self._selected_context_label = ""
             return
 
         details_text = self._repo_overview_text(result)
         self._show_top_only(f"{summary_text}\n\n{details_text}")
         self._commits_panel.show_commits([], COMMIT_LIST_EMPTY_TEXT)
+        self._commit_files_panel.show_files([], COMMIT_FILES_EMPTY_TEXT)
+        self._selected_repository_path = None
+        self._selected_context_label = ""
 
     def show_selection(
         self,
@@ -144,17 +213,41 @@ class RightSplitPane(QSplitter):
             if self._latest_result is not None:
                 self._show_repo_overview(self._latest_result)
             self._commits_panel.show_commits([], COMMIT_LIST_EMPTY_TEXT)
+            self._commit_files_panel.show_files([], COMMIT_FILES_EMPTY_TEXT)
+            self._selected_repository_path = None
+            self._selected_context_label = ""
             return
 
         if branch is None:
             self._show_top_only(self._build_repository_details(repository))
             commits = self._recent_commit_rows(repository.path, "HEAD", 30)
-            self._commits_panel.show_commits(commits, f"{repository.name} - HEAD")
+            context_label = f"{repository.name} - HEAD"
+            self._commits_panel.show_commits(commits, context_label)
+            self._commit_files_panel.show_files([], COMMIT_FILES_EMPTY_TEXT)
+            self._selected_repository_path = repository.path
+            self._selected_context_label = context_label
             return
 
         self._show_top_only(self._build_branch_details(repository, branch))
         commits = self._recent_commit_rows(repository.path, branch.name, 30)
-        self._commits_panel.show_commits(commits, f"{repository.name} - {branch.name}")
+        context_label = f"{repository.name} - {branch.name}"
+        self._commits_panel.show_commits(commits, context_label)
+        self._commit_files_panel.show_files([], COMMIT_FILES_EMPTY_TEXT)
+        self._selected_repository_path = repository.path
+        self._selected_context_label = context_label
+
+    def _handle_commit_selected(self, commit_sha: str) -> None:
+        if self._selected_repository_path is None:
+            self._commit_files_panel.show_files([], COMMIT_FILES_EMPTY_TEXT)
+            return
+
+        commit_files = self._commit_file_rows(self._selected_repository_path, commit_sha)
+        context_text = f"{self._selected_context_label} :: {commit_sha}"
+        if not commit_files:
+            self._commit_files_panel.show_files([], f"{context_text} (no changed files found)")
+            return
+
+        self._commit_files_panel.show_files(commit_files, context_text)
 
     def _repo_overview_text(self, result: RepoScanResult) -> str:
         repo_lines = []
@@ -501,6 +594,128 @@ class RightSplitPane(QSplitter):
             rows.append((sha or "-", date or "-", author or "-", subject or "-"))
 
         return rows
+
+    def _commit_file_rows(
+        self,
+        repository_path: Path,
+        commit_sha: str,
+    ) -> list[tuple[str, str, str, str]]:
+        status_output = self._run_git_command(
+            repository_path,
+            "show",
+            "--pretty=format:",
+            "--name-status",
+            "-M",
+            commit_sha,
+        )
+        numstat_output = self._run_git_command(
+            repository_path,
+            "show",
+            "--pretty=format:",
+            "--numstat",
+            "-M",
+            commit_sha,
+        )
+        if status_output is None and numstat_output is None:
+            return []
+
+        status_rows = self._parse_commit_name_status(status_output)
+        numstat_rows = self._parse_commit_numstat(numstat_output)
+        return self._merge_commit_file_rows(status_rows, numstat_rows)
+
+    def _parse_commit_name_status(self, output: str | None) -> list[tuple[str, str]]:
+        if output is None:
+            return []
+
+        rows: list[tuple[str, str]] = []
+        for raw_line in output.splitlines():
+            if not raw_line.strip():
+                continue
+
+            parsed = self._parse_name_status_line(raw_line)
+            if parsed is not None:
+                rows.append(parsed)
+
+        return rows
+
+    def _parse_name_status_line(self, raw_line: str) -> tuple[str, str] | None:
+        parts = raw_line.split("\t")
+        if len(parts) < 2:
+            return None
+
+        status = parts[0].strip() or "-"
+        if len(parts) == 2:
+            display_path = parts[1].strip() or "-"
+        else:
+            display_path = f"{parts[1].strip()} -> {parts[2].strip()}"
+
+        return status, display_path
+
+    def _parse_commit_numstat(self, output: str | None) -> list[tuple[str, str, str]]:
+        if output is None:
+            return []
+
+        rows: list[tuple[str, str, str]] = []
+        for raw_line in output.splitlines():
+            if not raw_line.strip():
+                continue
+
+            parsed = self._parse_numstat_line(raw_line)
+            if parsed is not None:
+                rows.append(parsed)
+
+        return rows
+
+    def _parse_numstat_line(self, raw_line: str) -> tuple[str, str, str] | None:
+        parts = raw_line.split("\t")
+        if len(parts) < 3:
+            return None
+
+        added = parts[0].strip() or "0"
+        deleted = parts[1].strip() or "0"
+        path = parts[2].strip() or "-"
+        if added == "-":
+            added = "binary"
+        if deleted == "-":
+            deleted = "binary"
+
+        return added, deleted, path
+
+    def _merge_commit_file_rows(
+        self,
+        status_rows: list[tuple[str, str]],
+        numstat_rows: list[tuple[str, str, str]],
+    ) -> list[tuple[str, str, str, str]]:
+        max_rows = max(len(status_rows), len(numstat_rows))
+        rows: list[tuple[str, str, str, str]] = []
+        for idx in range(max_rows):
+            status, display_path = self._status_row_at(status_rows, idx)
+            added, deleted, numstat_path = self._numstat_row_at(numstat_rows, idx)
+            if display_path == "-":
+                display_path = numstat_path
+            rows.append((status, added, deleted, display_path))
+
+        return rows
+
+    def _status_row_at(
+        self,
+        status_rows: list[tuple[str, str]],
+        idx: int,
+    ) -> tuple[str, str]:
+        if idx < len(status_rows):
+            return status_rows[idx]
+
+        return "-", "-"
+
+    def _numstat_row_at(
+        self,
+        numstat_rows: list[tuple[str, str, str]],
+        idx: int,
+    ) -> tuple[str, str, str]:
+        if idx < len(numstat_rows):
+            return numstat_rows[idx]
+
+        return "-", "-", "-"
 
     def _run_git_command(self, repository_path: Path, *args: str) -> str | None:
         if shutil.which("git") is None:
