@@ -683,6 +683,79 @@ class RightSplitPane(QSplitter):
                 "Tip: click any branch on the left for branch-specific diagnostics.",
             ]
         )
+
+        # Local branches table
+        detail_lines.append("")
+        detail_lines.append("<b>Local Branches</b>")
+        detail_lines.append(
+            "<table style='border-collapse:collapse;width:100%'>"
+            "<tr style='background:#e8e8e8'>"
+            "<th style='text-align:left;padding:2px 6px'>Branch</th>"
+            "<th style='text-align:left;padding:2px 6px'>Upstream</th>"
+            "<th style='text-align:center;padding:2px 6px'>Ahead</th>"
+            "<th style='text-align:center;padding:2px 6px'>Behind</th>"
+            "<th style='text-align:left;padding:2px 6px'>Status</th>"
+            "</tr>"
+        )
+
+        for b in repository.local_branches:
+            ahead = b.ahead_count
+            behind = b.behind_count
+
+            if b.upstream and not b.is_current:
+                computed_ahead, computed_behind = self._ahead_behind_counts(
+                    repository.path, b.name, b.upstream
+                )
+                if computed_ahead is not None and computed_behind is not None:
+                    ahead = computed_ahead
+                    behind = computed_behind
+
+            upstream_label = escape(b.upstream) if b.upstream else "<i>none</i>"
+
+            if b.is_current:
+                status_label = "&#10003; active"
+                row_style = "background:#dff0d8"
+            elif not b.upstream:
+                status_label = "no upstream"
+                row_style = ""
+            else:
+                sync = b.sync_status
+                if not b.is_current:
+                    if ahead == 0 and behind == 0:
+                        sync = "in_sync"
+                    elif ahead > 0 and behind > 0:
+                        sync = "diverged"
+                    elif behind > 0:
+                        sync = "behind"
+                    elif ahead > 0:
+                        sync = "ahead"
+
+                status_map = {
+                    "in_sync": "in sync",
+                    "ahead": "ahead",
+                    "behind": "behind",
+                    "diverged": "diverged",
+                }
+                status_label = escape(status_map.get(sync or "", "unknown"))
+                row_style = ""
+
+            if repo_web_url is not None:
+                branch_link = self._link(self._branch_web_url(repo_web_url, b.name), b.name)
+            else:
+                branch_link = f"<b>{escape(b.name)}</b>" if b.is_current else escape(b.name)
+
+            detail_lines.append(
+                f"<tr style='{row_style}'>"
+                f"<td style='padding:2px 6px'>{branch_link}</td>"
+                f"<td style='padding:2px 6px'>{upstream_label}</td>"
+                f"<td style='text-align:center;padding:2px 6px'>{ahead if b.upstream else '-'}</td>"
+                f"<td style='text-align:center;padding:2px 6px'>{behind if b.upstream else '-'}</td>"
+                f"<td style='padding:2px 6px'>{status_label}</td>"
+                "</tr>"
+            )
+
+        detail_lines.append("</table>")
+
         return "<br>".join(detail_lines)
 
     def _build_branch_details(self, repository: GitRepository, branch: GitBranch) -> str:
