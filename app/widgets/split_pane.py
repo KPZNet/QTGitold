@@ -628,7 +628,7 @@ class RightSplitPane(QSplitter):
 
         worktree_summary = self._worktree_summary(repository.path)
         remotes = self._remote_summary(repository.path)
-        last_commit = self._latest_commit_summary(repository.path, "HEAD")
+        last_commit = self._latest_commit_summary_any_branch(repository.path)
         stash_count = self._stash_count(repository.path)
         repo_web_url = self._repository_web_url(repository.path)
 
@@ -674,7 +674,7 @@ class RightSplitPane(QSplitter):
         detail_lines.extend(
             [
                 "",
-                "<b>Latest Commit (HEAD)</b>",
+                "<b>Latest Commit (any branch)</b>",
                 f"SHA: {escape(last_commit['sha'])}",
                 f"Author: {escape(last_commit['author'])}",
                 f"Date: {escape(last_commit['date'])}",
@@ -773,7 +773,6 @@ class RightSplitPane(QSplitter):
                 behind_count = computed_behind
 
         branch_commit = self._latest_commit_summary(repository.path, branch.name)
-        recent_commits = self._recent_commits(repository.path, branch.name, 5)
         worktree_summary = self._worktree_summary(repository.path)
         repo_web_url = self._repository_web_url(repository.path)
 
@@ -809,14 +808,7 @@ class RightSplitPane(QSplitter):
             "<b>Workspace State</b>",
             f"Current checkout headline: {escape(str(worktree_summary['headline']))}",
             f"Working tree clean: {'Yes' if worktree_summary['clean'] else 'No'}",
-            "",
-            "<b>Recent Commits</b>",
         ]
-
-        if recent_commits:
-            detail_lines.extend(escape(commit) for commit in recent_commits)
-        else:
-            detail_lines.append("No commit history available for this branch.")
 
         return "<br>".join(detail_lines)
 
@@ -915,6 +907,35 @@ class RightSplitPane(QSplitter):
             "--date=iso",
             "--pretty=format:%h%n%an%n%ad%n%s",
             revspec,
+        )
+        if output is None:
+            return {
+                "sha": "Unknown",
+                "author": "Unknown",
+                "date": "Unknown",
+                "subject": "Unknown",
+            }
+
+        parts = output.splitlines()
+        while len(parts) < 4:
+            parts.append("Unknown")
+
+        return {
+            "sha": parts[0] or "Unknown",
+            "author": parts[1] or "Unknown",
+            "date": parts[2] or "Unknown",
+            "subject": parts[3] or "Unknown",
+        }
+
+    def _latest_commit_summary_any_branch(self, repository_path: Path) -> dict[str, str]:
+        """Return the most recent commit across ALL local branches (not just HEAD)."""
+        output = self._run_git_command(
+            repository_path,
+            "log",
+            "-1",
+            "--all",
+            "--date=iso",
+            "--pretty=format:%h%n%an%n%ad%n%s",
         )
         if output is None:
             return {
