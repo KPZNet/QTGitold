@@ -11,6 +11,7 @@ from PySide6.QtGui import (
     QPainter,
     QPen,
     QPixmap,
+    QPolygon,
     QStandardItem,
     QStandardItemModel,
 )
@@ -419,7 +420,7 @@ class RepoTreeWidget(QWidget):
         return QIcon(pixmap)
 
     def _create_left_arrow_icon(self, color: str) -> QIcon:
-        """Create a left-pointing line with square arrow tip icon."""
+        """Create a left-pointing line with triangle arrow tip icon."""
         icon_size = 14
         pixmap = QPixmap(icon_size, icon_size)
         pixmap.fill(Qt.GlobalColor.transparent)
@@ -430,23 +431,29 @@ class RepoTreeWidget(QWidget):
         painter.setBrush(QBrush(QColor(color)))
 
         center_y = icon_size // 2
-        line_start = 11
-        line_end = 4
-        square_size = 2
+        tip_x = 2        # leftmost point of arrowhead
+        base_x = 6       # base of arrowhead
+        arrow_half = 3   # half-height of arrowhead
 
-        # Horizontal line (shaft)
-        painter.drawLine(line_start, center_y, line_end + square_size, center_y)
+        # Horizontal line (shaft) from right edge to base of arrowhead
+        painter.drawLine(11, center_y, base_x, center_y)
 
-        # Square arrow tip pointing left
-        painter.drawRect(line_end - square_size, center_y - square_size, square_size * 2, square_size * 2)
+        # Triangle arrowhead pointing left
+        painter.setPen(QPen(Qt.PenStyle.NoPen))
+        triangle = QPolygon([
+            QPoint(tip_x, center_y),
+            QPoint(base_x, center_y - arrow_half),
+            QPoint(base_x, center_y + arrow_half),
+        ])
+        painter.drawPolygon(triangle)
         painter.end()
 
         return QIcon(pixmap)
 
     def _create_right_up_arrows_icon(self, color: str) -> QIcon:
-        """Create double up arrows icon with square tips (uncommitted changes + ahead).
+        """Create double up arrows icon with triangle tips (uncommitted changes + ahead).
 
-        Displays two vertical lines side by side with square arrow tips pointing up.
+        Displays two vertical lines side by side with triangle arrow tips pointing up.
         """
         icon_size = 14
         pixmap = QPixmap(icon_size, icon_size)
@@ -457,27 +464,39 @@ class RepoTreeWidget(QWidget):
         painter.setPen(QPen(QColor(color), 1.5))
         painter.setBrush(QBrush(QColor(color)))
 
-        square_size = 1.5
-        shaft_top = 2
-        shaft_bottom = 10
+        shaft_top = 5
+        shaft_bottom = 11
+        tip_y = 2        # topmost point of arrowhead
+        arrow_half = 2   # half-width of arrowhead
 
         # Left vertical line at x=4
         left_x = 4
-        painter.drawLine(left_x, shaft_bottom, left_x, shaft_top + int(square_size) + 1)
-        # Square arrow tip pointing up
-        painter.drawRect(int(left_x - square_size), shaft_top - 1, int(square_size * 2), int(square_size * 2))
+        painter.drawLine(left_x, shaft_bottom, left_x, shaft_top)
+        # Triangle arrowhead pointing up
+        painter.setPen(QPen(Qt.PenStyle.NoPen))
+        painter.drawPolygon(QPolygon([
+            QPoint(left_x, tip_y),
+            QPoint(left_x - arrow_half, shaft_top),
+            QPoint(left_x + arrow_half, shaft_top),
+        ]))
 
         # Right vertical line at x=10
         right_x = 10
-        painter.drawLine(right_x, shaft_bottom, right_x, shaft_top + int(square_size) + 1)
-        # Square arrow tip pointing up
-        painter.drawRect(int(right_x - square_size), shaft_top - 1, int(square_size * 2), int(square_size * 2))
+        painter.setPen(QPen(QColor(color), 1.5))
+        painter.drawLine(right_x, shaft_bottom, right_x, shaft_top)
+        # Triangle arrowhead pointing up
+        painter.setPen(QPen(Qt.PenStyle.NoPen))
+        painter.drawPolygon(QPolygon([
+            QPoint(right_x, tip_y),
+            QPoint(right_x - arrow_half, shaft_top),
+            QPoint(right_x + arrow_half, shaft_top),
+        ]))
         painter.end()
 
         return QIcon(pixmap)
 
     def _create_down_arrow_icon(self, color: str) -> QIcon:
-        """Create a downward line with square arrow tip icon (red for behind)."""
+        """Create a downward line with triangle arrow tip icon (red for behind)."""
         icon_size = 14
         pixmap = QPixmap(icon_size, icon_size)
         pixmap.fill(Qt.GlobalColor.transparent)
@@ -488,21 +507,27 @@ class RepoTreeWidget(QWidget):
         painter.setBrush(QBrush(QColor(color)))
 
         center_x = icon_size // 2
-        line_start = 2
-        line_end = 11
-        square_size = 2
+        shaft_top = 2
+        shaft_bottom = 9  # shaft ends at base of arrowhead
+        tip_y = 12        # bottommost point of arrowhead
+        arrow_half = 3    # half-width of arrowhead
 
         # Vertical line (shaft)
-        painter.drawLine(center_x, line_start, center_x, line_end - square_size)
+        painter.drawLine(center_x, shaft_top, center_x, shaft_bottom)
 
-        # Square arrow tip pointing down
-        painter.drawRect(center_x - square_size, line_end - square_size, square_size * 2, square_size * 2)
+        # Triangle arrowhead pointing down
+        painter.setPen(QPen(Qt.PenStyle.NoPen))
+        painter.drawPolygon(QPolygon([
+            QPoint(center_x, tip_y),
+            QPoint(center_x - arrow_half, shaft_bottom),
+            QPoint(center_x + arrow_half, shaft_bottom),
+        ]))
         painter.end()
 
         return QIcon(pixmap)
 
     def _create_up_arrow_icon(self, color: str) -> QIcon:
-        """Create an upward line with square arrow tip icon (blue for ahead)."""
+        """Create an upward line with triangle arrow tip icon (blue for ahead)."""
         icon_size = 14
         pixmap = QPixmap(icon_size, icon_size)
         pixmap.fill(Qt.GlobalColor.transparent)
@@ -513,15 +538,21 @@ class RepoTreeWidget(QWidget):
         painter.setBrush(QBrush(QColor(color)))
 
         center_x = icon_size // 2
-        line_start = 11
-        line_end = 2
-        square_size = 2
+        shaft_bottom = 11
+        shaft_top = 5    # shaft ends at base of arrowhead
+        tip_y = 2        # topmost point of arrowhead
+        arrow_half = 3   # half-width of arrowhead
 
         # Vertical line (shaft)
-        painter.drawLine(center_x, line_start, center_x, line_end + square_size)
+        painter.drawLine(center_x, shaft_bottom, center_x, shaft_top)
 
-        # Square arrow tip pointing up
-        painter.drawRect(center_x - square_size, line_end - square_size, square_size * 2, square_size * 2)
+        # Triangle arrowhead pointing up
+        painter.setPen(QPen(Qt.PenStyle.NoPen))
+        painter.drawPolygon(QPolygon([
+            QPoint(center_x, tip_y),
+            QPoint(center_x - arrow_half, shaft_top),
+            QPoint(center_x + arrow_half, shaft_top),
+        ]))
         painter.end()
 
         return QIcon(pixmap)
@@ -529,7 +560,7 @@ class RepoTreeWidget(QWidget):
     def _create_both_arrows_icon(self, up_color: str, down_color: str) -> QIcon:
         """Create a both-arrows icon (up and down for diverged).
 
-        Displays vertical lines with square tips on the left (blue up) and right (red down)
+        Displays vertical lines with triangle tips on the left (blue up) and right (red down)
         for clear visual distinction of diverged state.
         """
         icon_size = 14
@@ -539,27 +570,35 @@ class RepoTreeWidget(QWidget):
         painter = QPainter(pixmap)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
-        square_size = 1.5
+        arrow_half = 2
 
         # Position left and right lines
         left_x = 3
         right_x = 11
 
-        # Up line on left (blue)
+        # Up arrow on left (blue)
         painter.setPen(QPen(QColor(up_color), 1.5))
         painter.setBrush(QBrush(QColor(up_color)))
-        # Vertical line pointing up
-        painter.drawLine(left_x, 10, left_x, 4)
-        # Square arrow tip pointing up
-        painter.drawRect(int(left_x - square_size), 2, int(square_size * 2), int(square_size * 2))
+        painter.drawLine(left_x, 11, left_x, 6)
+        # Triangle arrowhead pointing up
+        painter.setPen(QPen(Qt.PenStyle.NoPen))
+        painter.drawPolygon(QPolygon([
+            QPoint(left_x, 2),
+            QPoint(left_x - arrow_half, 6),
+            QPoint(left_x + arrow_half, 6),
+        ]))
 
-        # Down line on right (red)
+        # Down arrow on right (red)
         painter.setPen(QPen(QColor(down_color), 1.5))
         painter.setBrush(QBrush(QColor(down_color)))
-        # Vertical line pointing down
-        painter.drawLine(right_x, 4, right_x, 10)
-        # Square arrow tip pointing down
-        painter.drawRect(int(right_x - square_size), 10, int(square_size * 2), int(square_size * 2))
+        painter.drawLine(right_x, 3, right_x, 8)
+        # Triangle arrowhead pointing down
+        painter.setPen(QPen(Qt.PenStyle.NoPen))
+        painter.drawPolygon(QPolygon([
+            QPoint(right_x, 12),
+            QPoint(right_x - arrow_half, 8),
+            QPoint(right_x + arrow_half, 8),
+        ]))
         painter.end()
 
         return QIcon(pixmap)
