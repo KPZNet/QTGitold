@@ -36,6 +36,7 @@ class RepoTreeWidget(QWidget):
     remotes_requested = Signal(object)  # (repository)
     clean_branches_requested = Signal(object)  # (repository)
     push_requested = Signal(object, object)  # (repository, branch)
+    pull_branch_requested = Signal(object)  # (repository)
 
     def __init__(self) -> None:
         super().__init__()
@@ -165,6 +166,33 @@ class RepoTreeWidget(QWidget):
                 continue
             item.setData(None, PULL_STATUS_ROLE)
             self._refresh_repo_label(item)
+
+    def select_repo_branch(self, repo_path: Path, branch_name: str | None) -> None:
+        """Select and scroll to the item for repo_path, highlighting branch_name if given."""
+        for row in range(self._model.rowCount()):
+            repo_item = self._model.item(row)
+            if repo_item is None:
+                continue
+            repo: GitRepository | None = repo_item.data(REPOSITORY_ROLE)
+            if repo is None or repo.path != repo_path:
+                continue
+            # Found the repo — try to select the specific branch child first
+            if branch_name is not None:
+                for child_row in range(repo_item.rowCount()):
+                    branch_item = repo_item.child(child_row)
+                    if branch_item is None:
+                        continue
+                    branch: GitBranch | None = branch_item.data(BRANCH_ROLE)
+                    if branch is not None and branch.name == branch_name:
+                        index = self._model.indexFromItem(branch_item)
+                        self._tree.setCurrentIndex(index)
+                        self._tree.scrollTo(index)
+                        return
+            # Fall back to selecting the repo row itself
+            index = self._model.indexFromItem(repo_item)
+            self._tree.setCurrentIndex(index)
+            self._tree.scrollTo(index)
+            return
 
     def set_push_status(self, repository_path: Path, branch_name: str, status: str) -> None:
         """Update the push-status label for the matching branch row (thread-safe via Qt signal)."""
@@ -359,6 +387,11 @@ class RepoTreeWidget(QWidget):
                 push_action.triggered.connect(
                     lambda checked=False, repo=repository, br=active_branch: self.push_requested.emit(repo, br)
                 )
+                if active_branch.upstream:
+                    pull_action = menu.addAction("Pull Branch")
+                    pull_action.triggered.connect(
+                        lambda checked=False, repo=repository: self.pull_branch_requested.emit(repo)
+                    )
                 menu.addSeparator()
 
             action = menu.addAction("Remotes")
@@ -402,6 +435,12 @@ class RepoTreeWidget(QWidget):
                     selected_branch,
                 )
             )
+
+            if branch.upstream:
+                pull_action = menu.addAction("Pull Branch")
+                pull_action.triggered.connect(
+                    lambda checked=False, repo=repository: self.pull_branch_requested.emit(repo)
+                )
 
             sync_action = menu.addAction("Sync to Remote")
             sync_action.triggered.connect(

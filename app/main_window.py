@@ -68,6 +68,12 @@ class _PushSignals(QObject):
     done = Signal(object)               # PushResult
 
 
+class _PullBranchSignals(QObject):
+    """Carries cross-thread signals for the Pull Branch operation."""
+    progress = Signal(object, str)  # (repository_path: Path, status: str)
+    done = Signal(object)           # PullResult
+
+
 class MainWindow(QMainWindow):
     def __init__(self, start_directory: Path) -> None:
         super().__init__()
@@ -81,19 +87,25 @@ class MainWindow(QMainWindow):
         self._directory_display: QLineEdit | None = None
         self._refresh_action: QAction | None = None
         self._pull_all_action: QAction | None = None
+        self._pull_branch_action: QAction | None = None
         self._clean_action: QAction | None = None
         self._latest_repositories: list[GitRepository] = []
+        self._selected_repository: GitRepository | None = None
+        self._selected_branch: GitBranch | None = None
         self._pull_signals = _PullSignals()
         self._pull_results: list[PullResult] = []
         self._pull_results_lock = threading.Lock()
         self._refresh_signals = _RefreshSignals()
         self._push_signals = _PushSignals()
+        self._pull_branch_signals = _PullBranchSignals()
         self._pull_signals.progress.connect(self._repo_tree.set_pull_status)
         self._pull_signals.all_done.connect(self._on_pull_all_complete)
         self._refresh_signals.repo_scanned.connect(self._on_repo_scanned)
         self._refresh_signals.scan_complete.connect(self._on_scan_complete)
         self._push_signals.progress.connect(self._on_push_progress)
         self._push_signals.done.connect(self._on_push_done)
+        self._pull_branch_signals.progress.connect(self._repo_tree.set_pull_status)
+        self._pull_branch_signals.done.connect(self._on_pull_branch_complete)
         self._repo_tree.selection_changed.connect(self._handle_tree_selection)
         self._repo_tree.branch_double_clicked.connect(self._handle_branch_double_click)
         self._repo_tree.select_all_branches_requested.connect(
@@ -104,6 +116,7 @@ class MainWindow(QMainWindow):
         self._repo_tree.remotes_requested.connect(self._handle_remotes_requested)
         self._repo_tree.clean_branches_requested.connect(self._handle_clean_branches_requested)
         self._repo_tree.push_requested.connect(self._handle_push_requested)
+        self._repo_tree.pull_branch_requested.connect(self._handle_pull_branch_requested)
         self._right_pane.file_double_clicked.connect(self._handle_file_double_clicked)
 
         self.setWindowTitle("QTGit")
@@ -157,6 +170,12 @@ class MainWindow(QMainWindow):
         self._pull_all_action.setToolTip("Pull latest for every repository's active branch (parallel)")
         self._pull_all_action.triggered.connect(self._pull_all)
         toolbar.addAction(self._pull_all_action)
+
+        self._pull_branch_action = QAction("Pull Branch", self)
+        self._pull_branch_action.setToolTip("Pull latest for the active branch of the selected repository")
+        self._pull_branch_action.triggered.connect(self._pull_branch)
+        self._pull_branch_action.setEnabled(False)
+        toolbar.addAction(self._pull_branch_action)
 
         self._clean_action = QAction("Clean", self)
         self._clean_action.setToolTip(
@@ -298,7 +317,24 @@ class MainWindow(QMainWindow):
         repository: GitRepository | None,
         branch: GitBranch | None,
     ) -> None:
+        self._selected_repository = repository
+        self._selected_branch = branch
+        self._update_pull_branch_action_state()
         self._right_pane.show_selection(repository, branch)
+
+    def _update_pull_branch_action_state(self) -> None:
+        if self._pull_branch_action is None:
+            return
+        repo = self._selected_repository
+        enabled = (
+            repo is not None
+            and any(b.is_current and b.upstream for b in repo.local_branches)
+        )
+        self._pull_branch_action.setEnabled(enabled)
+
+    def _handle_pull_branch_requested(self, repository: GitRepository) -> None:
+        self._selected_repository = repository
+        self._pull_branch()
 
     def _handle_branch_double_click(
         self,
@@ -951,15 +987,10 @@ class MainWindow(QMainWindow):
 
         if self._pull_all_action is not None:
             self._pull_all_action.setEnabled(False)
+        if self._pull_branch_action is not None:
+            self._pull_branch_action.setEnabled(False)
         if self._clean_action is not None:
             self._clean_action.setEnabled(False)
-
-        self._repo_tree.clear_pull_statuses()
-        with self._pull_results_lock:
-            self._pull_results.clear()
-        self.statusBar().showMessage(
-            f"Pulling {len(repos_with_upstream)} repositories…"
-        )
 
         remaining = [len(repos_with_upstream)]
         remaining_lock = threading.Lock()
@@ -990,6 +1021,7 @@ class MainWindow(QMainWindow):
             self._pull_all_action.setEnabled(True)
         if self._clean_action is not None:
             self._clean_action.setEnabled(True)
+        self._update_pull_branch_action_state()
 
         with self._pull_results_lock:
             results = list(self._pull_results)
@@ -1007,6 +1039,71 @@ class MainWindow(QMainWindow):
 
         # Refresh tree so sync indicators are up-to-date after pulls.
         self._scan_directory(self._current_directory, remember_directory=False)
+
+    def _pull_branch(self) -> None:
+        repo = self._selected_repository
+        if repo is None:
+            return
+
+        current_branch = next(
+            (b for b in repo.local_branches if b.is_current and b.upstream), None
+        )
+        if current_branch is None:
+            self.statusBar().showMessage(
+                f"{repo.name}: active branch has no upstream configured."
+            )
+            return
+
+        if self._pull_branch_action is not None:
+            self._pull_branch_action.setEnabled(False)
+        if self._pull_all_action is not None:
+            self._pull_all_action.setEnabled(False)
+        if self._clean_action is not None:
+            self._clean_action.setEnabled(False)
+
+        self._repo_tree.clear_pull_statuses()
+        self.statusBar().showMessage(
+            f"Pulling {repo.name} ({current_branch.name})…"
+        )
+
+        def on_progress(r: GitRepository, status: str) -> None:
+            self._pull_branch_signals.progress.emit(r.path, status)
+
+        def worker() -> None:
+            result = pull_repository(repo, on_progress)
+            self._pull_branch_signals.done.emit(result)
+
+        thread = threading.Thread(target=worker, daemon=True)
+        thread.start()
+
+    def _on_pull_branch_complete(self, result: PullResult) -> None:
+        if result.success:
+            summary = (result.output or "Already up to date.").splitlines()[0]
+            self.statusBar().showMessage(
+                f"{result.repository.name}: pull complete — {summary}"
+            )
+        else:
+            err_summary = (result.error or result.output or "unknown error").splitlines()[0]
+            self.statusBar().showMessage(
+                f"{result.repository.name}: pull failed — {err_summary}"
+            )
+
+        if self._pull_all_action is not None:
+            self._pull_all_action.setEnabled(True)
+        if self._clean_action is not None:
+            self._clean_action.setEnabled(True)
+        self._update_pull_branch_action_state()
+
+        # Refresh tree so sync indicators (ahead/behind counts) are up-to-date.
+        self._scan_directory(self._current_directory, remember_directory=False)
+        # Re-select the pulled repo and its active branch so the user lands back on it.
+        current_branch = next(
+            (b for b in result.repository.local_branches if b.is_current), None
+        )
+        self._repo_tree.select_repo_branch(
+            result.repository.path,
+            current_branch.name if current_branch else None,
+        )
 
     def _refresh_recent_menu(self) -> None:
         self._recent_menu.clear()
