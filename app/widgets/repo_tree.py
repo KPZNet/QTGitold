@@ -58,6 +58,7 @@ class RepoTreeWidget(QWidget):
         self._active_branch_dirty_icon = self._create_left_arrow_icon("#1565c0")  # Blue left arrow
         self._active_branch_dirty_ahead_icon = self._create_right_up_arrows_icon("#1565c0")  # Blue right and up arrows
         self._active_branch_dirty_behind_icon = self._create_left_down_arrows_icon("#1565c0", "#c62828")  # Blue left arrow + red down arrow
+        self._active_branch_dirty_diverged_icon = self._create_left_up_down_arrows_icon("#1565c0", "#c62828")  # Blue left + blue up + red down
         self._active_branch_in_sync_icon = self._create_circle_icon("#2e7d32")  # Green circle
         self._active_branch_behind_icon = self._create_down_arrow_icon("#c62828")  # Red down arrow
         self._active_branch_ahead_icon = self._create_up_arrow_icon("#1565c0")  # Blue up arrow
@@ -378,6 +379,9 @@ class RepoTreeWidget(QWidget):
         if repository.has_uncommitted_changes and active_branch.sync_status == "behind":
             return self._active_branch_dirty_behind_icon
 
+        if repository.has_uncommitted_changes and active_branch.sync_status == "diverged":
+            return self._active_branch_dirty_diverged_icon
+
         if repository.has_uncommitted_changes:
             return self._active_branch_dirty_icon
 
@@ -544,6 +548,75 @@ class RepoTreeWidget(QWidget):
             QPoint(right_x, down_tip_y),
             QPoint(right_x - down_arrow_half, down_shaft_bottom),
             QPoint(right_x + down_arrow_half, down_shaft_bottom),
+        ]))
+        painter.end()
+
+        return QIcon(pixmap)
+
+    def _create_left_up_down_arrows_icon(self, blue_color: str, red_color: str) -> QIcon:
+        """Create a left arrow + up arrow + down arrow icon.
+
+        Local uncommitted changes + local committed commits (ahead) + behind remote (diverged+dirty).
+        Left column:   blue horizontal left arrow  (uncommitted changes)
+        Middle column: blue vertical up arrow       (local commits ahead)
+        Right column:  red vertical down arrow      (behind remote)
+        """
+        icon_size = 14
+        pixmap = QPixmap(icon_size, icon_size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        # --- Blue left arrow (leftmost, x≈2) ---
+        center_y = icon_size // 2
+        l_tip_x   = 1
+        l_base_x  = 4
+        l_shaft_x = 5
+        l_half    = 2
+
+        painter.setPen(QPen(QColor(blue_color), 1.5))
+        painter.setBrush(QBrush(QColor(blue_color)))
+        painter.drawLine(l_shaft_x, center_y, l_base_x, center_y)
+        painter.setPen(QPen(Qt.PenStyle.NoPen))
+        painter.drawPolygon(QPolygon([
+            QPoint(l_tip_x,       center_y),
+            QPoint(l_base_x, center_y - l_half),
+            QPoint(l_base_x, center_y + l_half),
+        ]))
+
+        # --- Blue up arrow (middle, x=8) ---
+        mid_x          = 8
+        up_shaft_bottom = 11
+        up_shaft_top    = 6
+        up_tip_y        = 2
+        up_half         = 2
+
+        painter.setPen(QPen(QColor(blue_color), 1.5))
+        painter.setBrush(QBrush(QColor(blue_color)))
+        painter.drawLine(mid_x, up_shaft_bottom, mid_x, up_shaft_top)
+        painter.setPen(QPen(Qt.PenStyle.NoPen))
+        painter.drawPolygon(QPolygon([
+            QPoint(mid_x,              up_tip_y),
+            QPoint(mid_x - up_half, up_shaft_top),
+            QPoint(mid_x + up_half, up_shaft_top),
+        ]))
+
+        # --- Red down arrow (rightmost, x=12) ---
+        right_x         = 12
+        dn_shaft_top    = 2
+        dn_shaft_bottom = 8
+        dn_tip_y        = 12
+        dn_half         = 2
+
+        painter.setPen(QPen(QColor(red_color), 1.5))
+        painter.setBrush(QBrush(QColor(red_color)))
+        painter.drawLine(right_x, dn_shaft_top, right_x, dn_shaft_bottom)
+        painter.setPen(QPen(Qt.PenStyle.NoPen))
+        painter.drawPolygon(QPolygon([
+            QPoint(right_x,             dn_tip_y),
+            QPoint(right_x - dn_half, dn_shaft_bottom),
+            QPoint(right_x + dn_half, dn_shaft_bottom),
         ]))
         painter.end()
 
