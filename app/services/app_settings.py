@@ -4,6 +4,10 @@ from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QSettings
 
+_KEYRING_SERVICE = "QTGit"
+_KEYRING_USERNAME = "github_token"
+_GITHUB_TOKEN_KEY = "auth/githubToken"  # QSettings fallback key
+
 
 class AppSettings:
     _LAST_DIRECTORY_KEY = "browser/lastDirectory"
@@ -112,6 +116,44 @@ class AppSettings:
 
     def _save_sizes(self, key: str, sizes: list[int]) -> None:
         self._settings.setValue(key, [int(size) for size in sizes if int(size) > 0])
+        self._settings.sync()
+
+    # ── GitHub token ──────────────────────────────────────────────────────────
+
+    def load_github_token(self) -> str:
+        """Return the stored GitHub personal-access token, or empty string."""
+        try:
+            import keyring
+            token = keyring.get_password(_KEYRING_SERVICE, _KEYRING_USERNAME)
+            if token:
+                return token
+        except Exception:
+            pass
+        # Fallback: plain QSettings (less secure, but always works)
+        return self._settings.value(_GITHUB_TOKEN_KEY, "", str)  # type: ignore[return-value]
+
+    def save_github_token(self, token: str) -> None:
+        """Persist *token* to the system keychain (or QSettings if unavailable)."""
+        try:
+            import keyring
+            if token:
+                keyring.set_password(_KEYRING_SERVICE, _KEYRING_USERNAME, token)
+            else:
+                try:
+                    keyring.delete_password(_KEYRING_SERVICE, _KEYRING_USERNAME)
+                except Exception:
+                    pass
+            # Remove any old QSettings copy so we don't leave plaintext lying around
+            self._settings.remove(_GITHUB_TOKEN_KEY)
+            self._settings.sync()
+            return
+        except Exception:
+            pass
+        # Fallback: QSettings
+        if token:
+            self._settings.setValue(_GITHUB_TOKEN_KEY, token)
+        else:
+            self._settings.remove(_GITHUB_TOKEN_KEY)
         self._settings.sync()
 
     def _coerce_directory(self, value: object) -> Path | None:

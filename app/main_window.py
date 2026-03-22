@@ -17,8 +17,11 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QHBoxLayout,
     QDialog,
+    QDialogButtonBox,
     QPushButton,
     QLabel,
+    QPlainTextEdit,
+    QTextEdit,
 )
 
 from app.services.app_settings import AppSettings
@@ -26,16 +29,21 @@ from app.services.repo_scanner import (
     GitBranch,
     GitRepository,
     PullResult,
+    PushResult,
     RepoScanResult,
     CheckoutResult,
     DeleteBranchResult,
     checkout_branch,
     delete_branch,
     find_git_repositories,
+    get_github_token,
     pull_repository,
+    push_repository,
     scan_repositories_live,
+    set_github_token,
     sync_active_branch_to_remote,
 )
+from app.widgets.config_dialog import ConfigDialog
 from app.widgets.git_diff_viewer import GitDiffViewerWindow
 from app.widgets.remotes_dialog import RemotesDialog
 from app.widgets.repo_tree import RepoTreeWidget
@@ -52,6 +60,12 @@ class _RefreshSignals(QObject):
     """Carries cross-thread signals for the live Refresh scan."""
     repo_scanned = Signal(object)   # GitRepository
     scan_complete = Signal(object)  # RepoScanResult
+
+
+class _PushSignals(QObject):
+    """Carries cross-thread signals for a Push operation."""
+    progress = Signal(object, str, str)  # (repository_path: Path, branch_name: str, status: str)
+    done = Signal(object)               # PushResult
 
 
 class MainWindow(QMainWindow):
@@ -73,10 +87,13 @@ class MainWindow(QMainWindow):
         self._pull_results: list[PullResult] = []
         self._pull_results_lock = threading.Lock()
         self._refresh_signals = _RefreshSignals()
+        self._push_signals = _PushSignals()
         self._pull_signals.progress.connect(self._repo_tree.set_pull_status)
         self._pull_signals.all_done.connect(self._on_pull_all_complete)
         self._refresh_signals.repo_scanned.connect(self._on_repo_scanned)
         self._refresh_signals.scan_complete.connect(self._on_scan_complete)
+        self._push_signals.progress.connect(self._on_push_progress)
+        self._push_signals.done.connect(self._on_push_done)
         self._repo_tree.selection_changed.connect(self._handle_tree_selection)
         self._repo_tree.branch_double_clicked.connect(self._handle_branch_double_click)
         self._repo_tree.select_all_branches_requested.connect(
@@ -86,6 +103,7 @@ class MainWindow(QMainWindow):
         self._repo_tree.branch_sync_to_remote_requested.connect(self._handle_branch_sync_to_remote_requested)
         self._repo_tree.remotes_requested.connect(self._handle_remotes_requested)
         self._repo_tree.clean_branches_requested.connect(self._handle_clean_branches_requested)
+        self._repo_tree.push_requested.connect(self._handle_push_requested)
         self._right_pane.file_double_clicked.connect(self._handle_file_double_clicked)
 
         self.setWindowTitle("QTGit")
@@ -95,9 +113,20 @@ class MainWindow(QMainWindow):
         self._build_layout()
         self._restore_window_state()
         self._refresh_recent_menu()
+
+        # Apply any previously saved GitHub token so git calls are authenticated
+        # from the very first scan.
+        self._apply_saved_token()
+
         self._scan_directory(self._current_directory, remember_directory=False)
         # Trigger a full refresh on startup so sync status reflects current remote state
         self._refresh_repositories()
+
+    def _apply_saved_token(self) -> None:
+        """Load the stored token (if any) and push it into the git layer."""
+        token = self._settings.load_github_token()
+        if token:
+            set_github_token(token)
 
     def _build_toolbar(self) -> None:
         toolbar = self.addToolBar("Main")
@@ -135,6 +164,11 @@ class MainWindow(QMainWindow):
         )
         self._clean_action.triggered.connect(self._clean_all_repositories)
         toolbar.addAction(self._clean_action)
+
+        settings_action = QAction("Settings", self)
+        settings_action.setToolTip("Configure GitHub token and other preferences")
+        settings_action.triggered.connect(self._show_settings)
+        toolbar.addAction(settings_action)
 
         about_action = QAction("About", self)
         about_action.triggered.connect(self._show_about)
@@ -736,6 +770,166 @@ class MainWindow(QMainWindow):
         )
         diff_viewer.show()
 
+    def _handle_push_requested(
+        self,
+        repository: GitRepository | None,
+        branch: GitBranch | None,
+    ) -> None:
+        """Show commit-message dialog then push in a background thread."""
+        if repository is None or branch is None:
+            return
+
+        if not branch.is_current:
+            QMessageBox.warning(
+                self,
+                "Push",
+                f"Push is only available for the active branch.\n\n"
+                f"'{branch.name}' is not the currently checked-out branch in {repository.name}.",
+            )
+            return
+
+        # ── Commit-message dialog ────────────────────────────────────────────
+        import datetime
+        default_message = f"Update {branch.name} — {datetime.date.today().isoformat()}"
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle(f"Push — {repository.name} / {branch.name}")
+        dialog.resize(520, 340)
+
+        layout = QVBoxLayout(dialog)
+
+        token = get_github_token()
+        token_html = (
+            "<span style='color:#1b5e20;'>🔑 GitHub token active</span>"
+            if token else
+            "<span style='color:#b71c1c;'>⚠ No GitHub token — push may fail for private repos. "
+            "<a href='settings'>Configure in Settings</a>.</span>"
+        )
+        info_label = QLabel(
+            f"<b>Repository:</b> {repository.name}<br>"
+            f"<b>Branch:</b> {branch.name}"
+            + (f"<br><b>Remote:</b> {branch.upstream}" if branch.upstream else
+               "<br><span style='color:#b71c1c'>⚠ No upstream configured — push may fail.</span>")
+            + f"<br>{token_html}"
+        )
+        info_label.setTextFormat(Qt.TextFormat.RichText)
+        info_label.setOpenExternalLinks(False)
+        info_label.linkActivated.connect(lambda _: (dialog.reject(), self._show_settings()))
+        layout.addWidget(info_label)
+
+        layout.addWidget(QLabel("Commit message (used when there are uncommitted changes):"))
+
+        msg_edit = QPlainTextEdit(dialog)
+        msg_edit.setPlainText(default_message)
+        msg_edit.setFixedHeight(80)
+        layout.addWidget(msg_edit)
+
+        # Real-time status area (hidden until push starts)
+        status_label = QLabel("Push status:")
+        status_label.setVisible(False)
+        layout.addWidget(status_label)
+
+        status_output = QTextEdit(dialog)
+        status_output.setReadOnly(True)
+        status_output.setFixedHeight(90)
+        status_output.setVisible(False)
+        layout.addWidget(status_output)
+
+        button_box = QDialogButtonBox(dialog)
+        push_btn = button_box.addButton("Push", QDialogButtonBox.ButtonRole.AcceptRole)
+        cancel_btn = button_box.addButton("Cancel", QDialogButtonBox.ButtonRole.RejectRole)
+        layout.addWidget(button_box)
+
+        push_btn.setDefault(True)
+
+        # Track whether we've started the push so Cancel becomes Close
+        push_started = [False]
+
+        def _append_status(text: str) -> None:
+            status_output.append(text)
+            status_output.verticalScrollBar().setValue(
+                status_output.verticalScrollBar().maximum()
+            )
+
+        def _on_push_btn() -> None:
+            commit_msg = msg_edit.toPlainText().strip()
+            if not commit_msg:
+                QMessageBox.warning(dialog, "Push", "Please enter a commit message.")
+                return
+
+            push_started[0] = True
+            push_btn.setEnabled(False)
+            msg_edit.setEnabled(False)
+            cancel_btn.setText("Close")
+            status_label.setVisible(True)
+            status_output.setVisible(True)
+            status_output.clear()
+            active_token = get_github_token()
+            _append_status(f"Starting push for {repository.name} / {branch.name}…")
+            _append_status(
+                f"Auth: {'🔑 GitHub token active' if active_token else '⚠ No token — using local git credentials'}"
+            )
+
+            def on_progress(repo: GitRepository, status: str) -> None:
+                self._push_signals.progress.emit(repo.path, branch.name, status)
+
+            def worker() -> None:
+                result = push_repository(repository, branch, commit_msg, on_progress)
+                self._push_signals.done.emit(result)
+
+            thread = threading.Thread(target=worker, daemon=True)
+            thread.start()
+
+        def _on_done(result: PushResult) -> None:
+            if result.success:
+                _append_status("\n✅ Push completed successfully.")
+            else:
+                err = result.error or result.output or "Unknown error"
+                _append_status(f"\n❌ Push failed:\n{err}")
+            cancel_btn.setText("Close")
+            push_btn.setEnabled(False)
+
+        # Connect internal done signal to update this specific dialog
+        self._push_signals.done.connect(_on_done)
+
+        def _cleanup() -> None:
+            # Disconnect the per-dialog slot when dialog closes
+            try:
+                self._push_signals.done.disconnect(_on_done)
+            except RuntimeError:
+                pass
+
+        dialog.finished.connect(lambda _: _cleanup())
+
+        button_box.accepted.connect(_on_push_btn)
+        button_box.rejected.connect(dialog.reject)
+
+        dialog.exec()
+
+    def _on_push_progress(self, repo_path: Path, branch_name: str, status: str) -> None:
+        """Update the tree item with real-time push status (called on GUI thread via signal)."""
+        self._repo_tree.set_push_status(repo_path, branch_name, status)
+        self.statusBar().showMessage(f"Push: {status}")
+
+    def _on_push_done(self, result: PushResult) -> None:
+        """Handle push completion: update status bar and refresh tree."""
+        repo = result.repository
+        branch_name = result.branch_name
+        if result.success:
+            final_status = "✓ Pushed"
+            self.statusBar().showMessage(
+                f"{repo.name}: push of '{branch_name}' completed successfully."
+            )
+        else:
+            err_summary = (result.error or result.output or "unknown error").splitlines()[0]
+            final_status = f"✗ Failed"
+            self.statusBar().showMessage(
+                f"{repo.name}: push of '{branch_name}' failed — {err_summary}"
+            )
+        self._repo_tree.set_push_status(repo.path, branch_name, final_status)
+        # Refresh tree (no network) so sync indicators are up-to-date after the push
+        self._scan_directory(self._current_directory, remember_directory=False)
+
     def _pull_all(self) -> None:
         if not self._latest_repositories:
             self.statusBar().showMessage("No repositories to pull.")
@@ -862,6 +1056,26 @@ class MainWindow(QMainWindow):
             self._settings.save_main_splitter_sizes(self._main_splitter.sizes())
         self._settings.save_right_splitter_sizes(self._right_pane.sizes())
         super().closeEvent(event)
+
+    def _show_settings(self) -> None:
+        """Open the Settings dialog; apply and persist a new token if the user saves."""
+        current_token = get_github_token() or self._settings.load_github_token()
+        dialog = ConfigDialog(current_token=current_token, parent=self)
+        dialog.token_saved.connect(self._on_token_saved)
+        dialog.exec()
+
+    def _on_token_saved(self, token: str) -> None:
+        """Persist and apply the new GitHub token."""
+        self._settings.save_github_token(token)
+        set_github_token(token)
+        if token:
+            self.statusBar().showMessage(
+                "GitHub token saved — all git operations will now use it."
+            )
+        else:
+            self.statusBar().showMessage(
+                "GitHub token cleared — git operations will use local credentials."
+            )
 
     def _show_about(self) -> None:
         QMessageBox.information(

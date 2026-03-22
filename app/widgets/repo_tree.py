@@ -24,6 +24,7 @@ ITEM_KIND_ROLE = Qt.ItemDataRole.UserRole + 1
 REPOSITORY_ROLE = Qt.ItemDataRole.UserRole + 2
 BRANCH_ROLE = Qt.ItemDataRole.UserRole + 3
 PULL_STATUS_ROLE = Qt.ItemDataRole.UserRole + 4
+PUSH_STATUS_ROLE = Qt.ItemDataRole.UserRole + 5
 
 
 class RepoTreeWidget(QWidget):
@@ -34,6 +35,7 @@ class RepoTreeWidget(QWidget):
     branch_sync_to_remote_requested = Signal(object, object)  # (repository, branch)
     remotes_requested = Signal(object)  # (repository)
     clean_branches_requested = Signal(object)  # (repository)
+    push_requested = Signal(object, object)  # (repository, branch)
 
     def __init__(self) -> None:
         super().__init__()
@@ -164,12 +166,63 @@ class RepoTreeWidget(QWidget):
             item.setData(None, PULL_STATUS_ROLE)
             self._refresh_repo_label(item)
 
+    def set_push_status(self, repository_path: Path, branch_name: str, status: str) -> None:
+        """Update the push-status label for the matching branch row (thread-safe via Qt signal)."""
+        for row in range(self._model.rowCount()):
+            repo_item = self._model.item(row)
+            if repo_item is None:
+                continue
+            repo: GitRepository | None = repo_item.data(REPOSITORY_ROLE)
+            if repo is None or repo.path != repository_path:
+                continue
+            # Update repo-level label too so status is always visible
+            repo_item.setData(status, PUSH_STATUS_ROLE)
+            self._refresh_repo_label(repo_item)
+            # Also update the specific branch child item
+            for child_row in range(repo_item.rowCount()):
+                branch_item = repo_item.child(child_row)
+                if branch_item is None:
+                    continue
+                branch: GitBranch | None = branch_item.data(BRANCH_ROLE)
+                if branch is not None and branch.name == branch_name:
+                    branch_item.setData(status, PUSH_STATUS_ROLE)
+                    self._refresh_branch_label(branch_item)
+            break
+
+    def clear_push_statuses(self) -> None:
+        """Clear push-status labels from all repo and branch items."""
+        for row in range(self._model.rowCount()):
+            repo_item = self._model.item(row)
+            if repo_item is None:
+                continue
+            repo_item.setData(None, PUSH_STATUS_ROLE)
+            self._refresh_repo_label(repo_item)
+            for child_row in range(repo_item.rowCount()):
+                branch_item = repo_item.child(child_row)
+                if branch_item is not None:
+                    branch_item.setData(None, PUSH_STATUS_ROLE)
+                    self._refresh_branch_label(branch_item)
+
     def _refresh_repo_label(self, item: QStandardItem) -> None:
         repo: GitRepository | None = item.data(REPOSITORY_ROLE)
         if repo is None:
             return
-        status: str | None = item.data(PULL_STATUS_ROLE)
-        label = repo.name if not status else f"{repo.name}  [{status}]"
+        pull_status: str | None = item.data(PULL_STATUS_ROLE)
+        push_status: str | None = item.data(PUSH_STATUS_ROLE)
+        parts = [repo.name]
+        if pull_status:
+            parts.append(f"[{pull_status}]")
+        if push_status:
+            parts.append(f"[Push: {push_status}]")
+        item.setText("  ".join(parts))
+        self._tree.resizeColumnToContents(0)
+
+    def _refresh_branch_label(self, item: QStandardItem) -> None:
+        branch: GitBranch | None = item.data(BRANCH_ROLE)
+        if branch is None:
+            return
+        push_status: str | None = item.data(PUSH_STATUS_ROLE)
+        label = branch.name if not push_status else f"{branch.name}  [Push: {push_status}]"
         item.setText(label)
         self._tree.resizeColumnToContents(0)
 
@@ -296,6 +349,18 @@ class RepoTreeWidget(QWidget):
                 return
 
             menu = QMenu(self)
+
+            # Offer Push on the active branch from the repo-level context menu
+            active_branch = next(
+                (b for b in repository.local_branches if b.is_current), None
+            )
+            if active_branch is not None:
+                push_action = menu.addAction("Push")
+                push_action.triggered.connect(
+                    lambda checked=False, repo=repository, br=active_branch: self.push_requested.emit(repo, br)
+                )
+                menu.addSeparator()
+
             action = menu.addAction("Remotes")
             action.triggered.connect(
                 lambda checked=False, repo=repository: self.remotes_requested.emit(repo)
@@ -330,6 +395,14 @@ class RepoTreeWidget(QWidget):
         menu.addSeparator()
         
         if branch.is_current:
+            push_action = menu.addAction("Push")
+            push_action.triggered.connect(
+                lambda checked=False, repo=repository, selected_branch=branch: self.push_requested.emit(
+                    repo,
+                    selected_branch,
+                )
+            )
+
             sync_action = menu.addAction("Sync to Remote")
             sync_action.triggered.connect(
                 lambda checked=False, repo=repository, selected_branch=branch: self.branch_sync_to_remote_requested.emit(

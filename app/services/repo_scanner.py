@@ -2,10 +2,89 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, replace
+import os
 from pathlib import Path
 import shutil
 import subprocess
+import tempfile
 from typing import Callable
+
+# ---------------------------------------------------------------------------
+# GitHub token — set once at startup (and whenever the user changes it in the
+# Settings dialog) so every git subprocess inherits the right credentials.
+# ---------------------------------------------------------------------------
+_github_token: str = ""
+
+
+def set_github_token(token: str) -> None:
+    """Store *token* globally so all subsequent git calls authenticate with it."""
+    global _github_token
+    _github_token = token.strip()
+
+
+def get_github_token() -> str:
+    """Return the currently configured GitHub token (may be empty)."""
+    return _github_token
+
+
+def _git_env() -> dict[str, str] | None:
+    """Return an env dict that injects the GitHub token via GIT_ASKPASS.
+
+    When a token is set we write a tiny shell script that is used as the
+    GIT_ASKPASS helper.  Git calls the helper once for the username prompt and
+    once for the password prompt.  We return "x-token" for username and the
+    actual PAT for password, which is the correct pattern for GitHub HTTPS.
+
+    Returns *None* when no token is configured so callers can pass
+    ``env=None`` and inherit the process environment unchanged.
+    """
+    if not _github_token:
+        return None
+
+    env = os.environ.copy()
+    env["GIT_TERMINAL_PROMPT"] = "0"   # never block on an interactive prompt
+
+    # Build an ASKPASS helper that returns:
+    #   "x-token"        when git asks for a username
+    #   the PAT          when git asks for a password
+    # Git passes the prompt string as $1 to the helper.
+    # We must escape single-quotes in the token for the shell here-doc.
+    safe_token = _github_token.replace("'", "'\\''")
+    helper_content = (
+        "#!/bin/sh\n"
+        'case "$1" in\n'
+        '  *Username*) echo "x-token" ;;\n'
+        f"  *Password*) echo '{safe_token}' ;;\n"
+        "esac\n"
+    )
+
+    global _askpass_file
+    if _askpass_file is None or not os.path.exists(_askpass_file.name):
+        _askpass_file = tempfile.NamedTemporaryFile(
+            mode="w", suffix=".sh", delete=False, prefix="qtgit_askpass_"
+        )
+        _askpass_file.write(helper_content)
+        _askpass_file.flush()
+        os.chmod(_askpass_file.name, 0o700)
+    else:
+        # Update token in place when it changes
+        with open(_askpass_file.name, "w") as fh:
+            fh.write(helper_content)
+
+    env["GIT_ASKPASS"] = _askpass_file.name
+    env["SSH_ASKPASS"] = _askpass_file.name   # in case remote uses SSH askpass path
+
+    # Override any system credential helper that might shadow our ASKPASS.
+    # git respects GIT_CONFIG_COUNT / GIT_CONFIG_KEY_n / GIT_CONFIG_VALUE_n
+    # to inject config without touching any config file.
+    env["GIT_CONFIG_COUNT"] = "1"
+    env["GIT_CONFIG_KEY_0"] = "credential.helper"
+    env["GIT_CONFIG_VALUE_0"] = ""   # empty string disables all stored helpers
+
+    return env
+
+
+_askpass_file: tempfile.NamedTemporaryFile | None = None  # type: ignore[type-arg]
 
 
 @dataclass(frozen=True)
@@ -47,6 +126,15 @@ class CheckoutResult:
 
 @dataclass(frozen=True)
 class DeleteBranchResult:
+    repository: GitRepository
+    branch_name: str
+    success: bool
+    output: str
+    error: str
+
+
+@dataclass(frozen=True)
+class PushResult:
     repository: GitRepository
     branch_name: str
     success: bool
@@ -158,6 +246,7 @@ def _fetch_repository(repo_path: Path) -> None:
             capture_output=True,
             text=True,
             timeout=30,
+            env=_git_env(),
         )
     except (OSError, subprocess.SubprocessError, subprocess.TimeoutExpired):
         pass
@@ -433,6 +522,7 @@ def pull_repository(
             ["git", "-C", str(repository.path), "pull", "--ff-only"],
             capture_output=True,
             text=True,
+            env=_git_env(),
         )
     except OSError as exc:
         on_progress(repository, f"Error: {exc}")
@@ -525,6 +615,7 @@ def get_remote_branches(repository: GitRepository) -> list[RemoteBranch]:
             capture_output=True,
             text=True,
             check=True,
+            env=_git_env(),
         )
     except (OSError, subprocess.SubprocessError):
         return []
@@ -593,6 +684,7 @@ def checkout_remote_branch(repository: GitRepository, remote_branch_name: str) -
             ],
             capture_output=True,
             text=True,
+            env=_git_env(),
         )
     except OSError as exc:
         return CheckoutResult(
@@ -671,6 +763,7 @@ def _run_git_command(
             ["git", "-C", str(repo_path), *args],
             capture_output=True,
             text=True,
+            env=_git_env(),
         )
         return completed, None
     except OSError as exc:
@@ -763,5 +856,191 @@ def sync_active_branch_to_remote(
         success=True,
         output="\n".join(logs),
         error="",
+    )
+
+
+def push_repository(
+    repository: GitRepository,
+    branch: GitBranch,
+    commit_message: str,
+    on_progress: Callable[[GitRepository, str], None],
+) -> PushResult:
+    """Stage all changes, commit with *commit_message*, then push to the remote.
+
+    Steps performed:
+      1. ``git add -A``                – stage all changes (modified, new, deleted)
+      2. ``git commit -m message``     – commit; skipped if nothing to commit
+      3. ``git push``                  – push committed changes to upstream
+
+    *on_progress* is called with status strings so the UI can update in real time.
+    Designed to run in a background thread.
+    """
+    if shutil.which("git") is None:
+        msg = "git not found on PATH"
+        on_progress(repository, msg)
+        return PushResult(
+            repository=repository,
+            branch_name=branch.name,
+            success=False,
+            output="",
+            error=msg,
+        )
+
+    repo_path = repository.path
+
+    # ── Stage all changes ─────────────────────────────────────────────────────
+    on_progress(repository, "Staging changes…")
+    try:
+        add_result = subprocess.run(
+            ["git", "-C", str(repo_path), "add", "-A"],
+            capture_output=True,
+            text=True,
+        )
+    except OSError as exc:
+        on_progress(repository, f"Stage failed: {exc}")
+        return PushResult(
+            repository=repository,
+            branch_name=branch.name,
+            success=False,
+            output="",
+            error=str(exc),
+        )
+
+    if add_result.returncode != 0:
+        err = add_result.stderr.strip() or f"git add exited {add_result.returncode}"
+        on_progress(repository, f"Stage failed: {err}")
+        return PushResult(
+            repository=repository,
+            branch_name=branch.name,
+            success=False,
+            output=add_result.stdout.strip(),
+            error=err,
+        )
+
+    # ── Commit (skip if nothing staged) ──────────────────────────────────────
+    on_progress(repository, "Committing…")
+    try:
+        commit_result = subprocess.run(
+            ["git", "-C", str(repo_path), "commit", "-m", commit_message],
+            capture_output=True,
+            text=True,
+        )
+    except OSError as exc:
+        on_progress(repository, f"Commit failed: {exc}")
+        return PushResult(
+            repository=repository,
+            branch_name=branch.name,
+            success=False,
+            output="",
+            error=str(exc),
+        )
+
+    commit_stdout = commit_result.stdout.strip()
+    commit_stderr = commit_result.stderr.strip()
+    # Exit code 1 with "nothing to commit" is not a real failure
+    nothing_to_commit = (
+        commit_result.returncode == 1
+        and ("nothing to commit" in commit_stdout or "nothing to commit" in commit_stderr)
+    )
+    if not nothing_to_commit and commit_result.returncode != 0:
+        err = commit_stderr or f"git commit exited {commit_result.returncode}"
+        on_progress(repository, f"Commit failed: {err}")
+        return PushResult(
+            repository=repository,
+            branch_name=branch.name,
+            success=False,
+            output=commit_stdout,
+            error=err,
+        )
+
+    if nothing_to_commit:
+        on_progress(repository, "Nothing to commit — pushing existing commits…")
+    else:
+        summary = commit_stdout.splitlines()[0] if commit_stdout else "Committed"
+        on_progress(repository, f"Committed — {summary}")
+
+    # ── Push ──────────────────────────────────────────────────────────────────
+    on_progress(repository, "Pushing…")
+
+    # Resolve the remote name and refspec from the upstream tracking branch.
+    remote_name = "origin"
+    refspec: str | None = None
+    if branch.upstream and "/" in branch.upstream:
+        remote_name, remote_branch = branch.upstream.split("/", 1)
+        refspec = f"{branch.name}:{remote_branch}"
+
+    # Get the remote URL so we can inject the token directly into it.
+    # This is the most reliable approach for GitHub HTTPS — avoids any
+    # askpass timing / credential-helper interaction.
+    authed_url: str | None = None
+    if _github_token:
+        try:
+            url_result = subprocess.run(
+                ["git", "-C", str(repo_path), "remote", "get-url", remote_name],
+                capture_output=True,
+                text=True,
+            )
+            raw_url = url_result.stdout.strip()
+            if raw_url.startswith("https://"):
+                # Insert "x-token:<PAT>@" after "https://"
+                safe_token = _github_token.replace("@", "%40")
+                authed_url = raw_url.replace(
+                    "https://",
+                    f"https://x-token:{safe_token}@",
+                    1,
+                )
+                # Strip any existing user:pass that may already be in the URL
+                # (keep only the first occurrence we just inserted)
+        except Exception:
+            pass
+
+    if authed_url:
+        push_args = ["git", "-C", str(repo_path), "push", authed_url]
+        if refspec:
+            push_args.append(refspec)
+    else:
+        push_args = ["git", "-C", str(repo_path), "push", remote_name]
+        if refspec:
+            push_args.append(refspec)
+
+    try:
+        push_result = subprocess.run(
+            push_args,
+            capture_output=True,
+            text=True,
+            env=_git_env(),
+        )
+    except OSError as exc:
+        on_progress(repository, f"Push failed: {exc}")
+        return PushResult(
+            repository=repository,
+            branch_name=branch.name,
+            success=False,
+            output="",
+            error=str(exc),
+        )
+
+    push_stdout = push_result.stdout.strip()
+    push_stderr = push_result.stderr.strip()
+
+    if push_result.returncode == 0:
+        summary = push_stderr.splitlines()[-1] if push_stderr else push_stdout.splitlines()[-1] if push_stdout else "Push successful"
+        on_progress(repository, f"✓ Done: {summary}")
+        return PushResult(
+            repository=repository,
+            branch_name=branch.name,
+            success=True,
+            output=push_stdout or push_stderr,
+            error="",
+        )
+
+    err_line = push_stderr.splitlines()[0] if push_stderr else f"git push exited {push_result.returncode}"
+    on_progress(repository, f"✗ Push failed: {err_line}")
+    return PushResult(
+        repository=repository,
+        branch_name=branch.name,
+        success=False,
+        output=push_stdout,
+        error=push_stderr or err_line,
     )
 
