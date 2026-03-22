@@ -55,6 +55,15 @@ class DeleteBranchResult:
 
 
 @dataclass(frozen=True)
+class SyncToRemoteResult:
+    repository: GitRepository
+    branch_name: str
+    success: bool
+    output: str
+    error: str
+
+
+@dataclass(frozen=True)
 class RemoteBranch:
     """Represents a remote branch with information about the most recent commit."""
     name: str
@@ -649,5 +658,110 @@ def delete_branch(
         success=completed.returncode == 0,
         output=stdout,
         error=stderr,
+    )
+
+
+def _run_git_command(
+    repo_path: Path,
+    args: list[str],
+) -> tuple[subprocess.CompletedProcess[str] | None, str | None]:
+    """Run a git command and return (completed_process, os_error_message)."""
+    try:
+        completed = subprocess.run(
+            ["git", "-C", str(repo_path), *args],
+            capture_output=True,
+            text=True,
+        )
+        return completed, None
+    except OSError as exc:
+        return None, str(exc)
+
+
+def _validate_sync_preconditions(branch: GitBranch) -> str | None:
+    if not branch.is_current:
+        return "Sync to Remote is only supported for the active branch."
+    if not branch.upstream:
+        return f"Branch '{branch.name}' does not track an upstream branch."
+    return None
+
+
+def _execute_sync_commands(
+    repo_path: Path,
+    upstream: str,
+) -> tuple[bool, list[str], str]:
+    logs: list[str] = []
+    commands = [
+        ("fetch", ["fetch", "--prune"]),
+        ("reset", ["reset", "--hard", upstream]),
+        ("clean", ["clean", "-fd"]),
+    ]
+
+    for action, args in commands:
+        completed, os_error = _run_git_command(repo_path, args)
+        if os_error:
+            return False, logs, os_error
+
+        if completed is None:
+            return False, logs, f"git {action} failed unexpectedly"
+
+        stdout = completed.stdout.strip()
+        stderr = completed.stderr.strip()
+        if stdout:
+            logs.append(stdout)
+        if stderr:
+            logs.append(stderr)
+
+        if completed.returncode != 0:
+            message = stderr or f"git {action} failed with exit code {completed.returncode}"
+            return False, logs, message
+
+    return True, logs, ""
+
+
+def sync_active_branch_to_remote(
+    repository: GitRepository,
+    branch: GitBranch,
+) -> SyncToRemoteResult:
+    """Reset an active local branch to its tracked remote branch.
+
+    This operation is destructive for local state: it discards staged/unstaged
+    changes, removes untracked files/directories, and drops local commits not
+    present on upstream. It never pushes and does not modify the remote branch.
+    """
+    if shutil.which("git") is None:
+        return SyncToRemoteResult(
+            repository=repository,
+            branch_name=branch.name,
+            success=False,
+            output="",
+            error="git not found on PATH",
+        )
+
+    precondition_error = _validate_sync_preconditions(branch)
+    if precondition_error is not None:
+        return SyncToRemoteResult(
+            repository=repository,
+            branch_name=branch.name,
+            success=False,
+            output="",
+            error=precondition_error,
+        )
+
+    success, logs, error = _execute_sync_commands(repository.path, branch.upstream)
+    if not success:
+        return SyncToRemoteResult(
+            repository=repository,
+            branch_name=branch.name,
+            success=False,
+            output="\n".join(logs),
+            error=error,
+        )
+
+    return SyncToRemoteResult(
+        repository=repository,
+        branch_name=branch.name,
+        success=True,
+        output="\n".join(logs),
+        error="",
     )
 

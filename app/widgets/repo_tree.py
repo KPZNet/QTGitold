@@ -30,6 +30,7 @@ class RepoTreeWidget(QWidget):
     branch_double_clicked = Signal(object, object)
     select_all_branches_requested = Signal(object, object)
     branch_delete_requested = Signal(object, object, bool)  # (repository, branch, force)
+    branch_sync_to_remote_requested = Signal(object, object)  # (repository, branch)
     remotes_requested = Signal(object)  # (repository)
     clean_branches_requested = Signal(object)  # (repository)
 
@@ -325,6 +326,16 @@ class RepoTreeWidget(QWidget):
         
         menu.addSeparator()
         
+        if branch.is_current:
+            sync_action = menu.addAction("Sync to Remote")
+            sync_action.triggered.connect(
+                lambda checked=False, repo=repository, selected_branch=branch: self.branch_sync_to_remote_requested.emit(
+                    repo,
+                    selected_branch,
+                )
+            )
+            menu.addSeparator()
+
         delete_action = menu.addAction("Delete Local Branch")
         delete_action.triggered.connect(
             lambda checked=False, repo=repository, selected_branch=branch: self.branch_delete_requested.emit(

@@ -34,6 +34,7 @@ from app.services.repo_scanner import (
     find_git_repositories,
     pull_repository,
     scan_repositories_live,
+    sync_active_branch_to_remote,
 )
 from app.widgets.git_diff_viewer import GitDiffViewerWindow
 from app.widgets.remotes_dialog import RemotesDialog
@@ -82,6 +83,7 @@ class MainWindow(QMainWindow):
             self._handle_select_all_branches
         )
         self._repo_tree.branch_delete_requested.connect(self._handle_branch_delete_requested)
+        self._repo_tree.branch_sync_to_remote_requested.connect(self._handle_branch_sync_to_remote_requested)
         self._repo_tree.remotes_requested.connect(self._handle_remotes_requested)
         self._repo_tree.clean_branches_requested.connect(self._handle_clean_branches_requested)
         self._right_pane.file_double_clicked.connect(self._handle_file_double_clicked)
@@ -465,6 +467,68 @@ class MainWindow(QMainWindow):
                 "Branch Deletion Failed",
                 f"Could not delete branch '{branch.name}' in {repository.path}.\n\n{error}",
             )
+
+    def _handle_branch_sync_to_remote_requested(
+        self,
+        repository: GitRepository | None,
+        branch: GitBranch | None,
+    ) -> None:
+        """Hard reset the active branch to its upstream remote branch."""
+        dialog_title = "Sync to Remote"
+
+        if repository is None or branch is None:
+            return
+
+        if not branch.is_current:
+            QMessageBox.warning(
+                self,
+                dialog_title,
+                "Sync to Remote is only available for the active branch.",
+            )
+            return
+
+        if not branch.upstream:
+            QMessageBox.warning(
+                self,
+                dialog_title,
+                f"Branch '{branch.name}' does not track an upstream branch.",
+            )
+            return
+
+        confirmation = QMessageBox.question(
+            self,
+            dialog_title,
+            (
+                f"Reset active branch '{branch.name}' to '{branch.upstream}' in {repository.name}?\n\n"
+                "This will discard all local commits not on the remote branch.\n"
+                "This will discard staged and unstaged local changes.\n"
+                "This will remove untracked files and directories.\n\n"
+                "The remote branch is not modified.\n\n"
+                "Continue?"
+            ),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if confirmation != QMessageBox.StandardButton.Yes:
+            return
+
+        result = sync_active_branch_to_remote(repository, branch)
+        if result.success:
+            self.statusBar().showMessage(
+                f"{repository.name}: synced '{branch.name}' to '{branch.upstream}'."
+            )
+            self._scan_directory(self._current_directory, remember_directory=False)
+            return
+
+        error = result.error or result.output or "Unknown sync error"
+        self.statusBar().showMessage(
+            f"{repository.name}: failed to sync '{branch.name}' to remote."
+        )
+        QMessageBox.warning(
+            self,
+            "Sync to Remote Failed",
+            f"Could not sync branch '{branch.name}' in {repository.path}.\n\n{error}",
+        )
 
     def _handle_remotes_requested(self, repository: GitRepository | None) -> None:
         """Handle the Remotes context menu action."""
