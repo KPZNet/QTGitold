@@ -53,6 +53,8 @@ class RepoTreeWidget(QWidget):
         self._tree.customContextMenuRequested.connect(self._show_context_menu)
 
         self._repo_icon = self.style().standardIcon(QStyle.StandardPixmap.SP_DirIcon)
+        self._active_branch_dirty_icon = self._create_left_arrow_icon("#1565c0")  # Blue left arrow
+        self._active_branch_dirty_ahead_icon = self._create_right_up_arrows_icon("#1565c0")  # Blue right and up arrows
         self._active_branch_in_sync_icon = self._create_circle_icon("#2e7d32")  # Green circle
         self._active_branch_behind_icon = self._create_down_arrow_icon("#c62828")  # Red down arrow
         self._active_branch_ahead_icon = self._create_up_arrow_icon("#1565c0")  # Blue up arrow
@@ -357,6 +359,12 @@ class RepoTreeWidget(QWidget):
         if active_branch is None:
             return self._local_branch_icon
 
+        if repository.has_uncommitted_changes and active_branch.sync_status == "ahead":
+            return self._active_branch_dirty_ahead_icon
+
+        if repository.has_uncommitted_changes:
+            return self._active_branch_dirty_icon
+
         return self._branch_icon(active_branch.sync_status)
 
     def _cached_icon_with_opacity(self, icon: QIcon, opacity: float) -> QIcon:
@@ -395,6 +403,78 @@ class RepoTreeWidget(QWidget):
         painter.setPen(QPen(Qt.PenStyle.NoPen))
         painter.setBrush(QBrush(QColor(color)))
         painter.drawEllipse(offset, offset, circle_diameter, circle_diameter)
+        painter.end()
+
+        return QIcon(pixmap)
+
+    def _create_left_arrow_icon(self, color: str) -> QIcon:
+        """Create a left-pointing arrow icon."""
+        icon_size = 14
+        pixmap = QPixmap(icon_size, icon_size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(QPen(QColor(color), 1.5))
+        painter.setBrush(QBrush(QColor(color)))
+
+        center_y = icon_size // 2
+        arrow_left = 2
+        arrow_right = 11
+        arrow_height = 3
+
+        # Arrow shaft
+        painter.drawLine(arrow_right, center_y, arrow_left + 2, center_y)
+
+        # Arrow head (triangle pointing left)
+        painter.drawPolygon([
+            QPoint(arrow_left, center_y),
+            QPoint(arrow_left + 3, center_y - arrow_height),
+            QPoint(arrow_left + 3, center_y + arrow_height),
+        ])
+        painter.end()
+
+        return QIcon(pixmap)
+
+    def _create_right_up_arrows_icon(self, color: str) -> QIcon:
+        """Create double up arrows icon (uncommitted changes + ahead).
+
+        Displays two up arrows side by side with smooth, clean rendering.
+        """
+        icon_size = 14
+        pixmap = QPixmap(icon_size, icon_size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        painter.setPen(QPen(QColor(color), 2.0))
+        painter.setBrush(QBrush(QColor(color)))
+
+        shaft_top = 2
+        shaft_bottom = 9
+        
+        # Left up arrow at x=4
+        left_x = 4
+        # Shaft (vertical line)
+        painter.drawLine(left_x, shaft_bottom, left_x, shaft_top + 1)
+        # Arrow head (larger triangle)
+        painter.drawPolygon([
+            QPoint(left_x - 2, shaft_top + 2),
+            QPoint(left_x + 2, shaft_top + 2),
+            QPoint(left_x, shaft_top - 1),
+        ])
+
+        # Right up arrow at x=10
+        right_x = 10
+        # Shaft (vertical line)
+        painter.drawLine(right_x, shaft_bottom, right_x, shaft_top + 1)
+        # Arrow head (larger triangle)
+        painter.drawPolygon([
+            QPoint(right_x - 2, shaft_top + 2),
+            QPoint(right_x + 2, shaft_top + 2),
+            QPoint(right_x, shaft_top - 1),
+        ])
         painter.end()
 
         return QIcon(pixmap)
@@ -475,7 +555,6 @@ class RepoTreeWidget(QWidget):
         # Position left and right arrows
         left_x = 3
         right_x = 10
-        arrow_height = 8
 
         # Up arrow on left (blue)
         painter.setPen(QPen(QColor(up_color), 1.5))

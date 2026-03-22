@@ -25,6 +25,7 @@ class GitRepository:
     name: str
     path: Path
     local_branches: list[GitBranch]
+    has_uncommitted_changes: bool = False
 
 
 @dataclass(frozen=True)
@@ -107,6 +108,7 @@ def find_git_repositories(root_directory: Path) -> RepoScanResult:
                         name=current_directory.name or str(current_directory),
                         path=current_directory,
                         local_branches=local_branches,
+                        has_uncommitted_changes=_has_uncommitted_changes(current_directory),
                     )
                 )
                 continue
@@ -191,7 +193,23 @@ def _fetch_and_read(repo_path: Path) -> GitRepository:
         name=repo_path.name or str(repo_path),
         path=repo_path,
         local_branches=local_branches,
+        has_uncommitted_changes=_has_uncommitted_changes(repo_path),
     )
+
+
+def _has_uncommitted_changes(repo_path: Path) -> bool:
+    """Return True when git reports any staged/unstaged/untracked change."""
+    try:
+        completed = subprocess.run(
+            ["git", "-C", str(repo_path), "status", "--porcelain"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+    return bool(completed.stdout.strip())
 
 
 def scan_repositories_live(
