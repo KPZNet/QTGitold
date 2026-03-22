@@ -57,6 +57,7 @@ class RepoTreeWidget(QWidget):
         self._repo_icon = self.style().standardIcon(QStyle.StandardPixmap.SP_DirIcon)
         self._active_branch_dirty_icon = self._create_left_arrow_icon("#1565c0")  # Blue left arrow
         self._active_branch_dirty_ahead_icon = self._create_right_up_arrows_icon("#1565c0")  # Blue right and up arrows
+        self._active_branch_dirty_behind_icon = self._create_left_down_arrows_icon("#1565c0", "#c62828")  # Blue left arrow + red down arrow
         self._active_branch_in_sync_icon = self._create_circle_icon("#2e7d32")  # Green circle
         self._active_branch_behind_icon = self._create_down_arrow_icon("#c62828")  # Red down arrow
         self._active_branch_ahead_icon = self._create_up_arrow_icon("#1565c0")  # Blue up arrow
@@ -374,6 +375,9 @@ class RepoTreeWidget(QWidget):
         if repository.has_uncommitted_changes and active_branch.sync_status == "ahead":
             return self._active_branch_dirty_ahead_icon
 
+        if repository.has_uncommitted_changes and active_branch.sync_status == "behind":
+            return self._active_branch_dirty_behind_icon
+
         if repository.has_uncommitted_changes:
             return self._active_branch_dirty_icon
 
@@ -490,6 +494,56 @@ class RepoTreeWidget(QWidget):
             QPoint(right_x, tip_y),
             QPoint(right_x - arrow_half, shaft_top),
             QPoint(right_x + arrow_half, shaft_top),
+        ]))
+        painter.end()
+
+        return QIcon(pixmap)
+
+    def _create_left_down_arrows_icon(self, left_color: str, down_color: str) -> QIcon:
+        """Create a left arrow + down arrow icon (uncommitted local changes + behind remote).
+
+        Left side: horizontal left arrow (blue) for local uncommitted changes.
+        Right side: vertical down arrow (red) for behind remote.
+        """
+        icon_size = 14
+        pixmap = QPixmap(icon_size, icon_size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        # --- Left arrow on the left half (local uncommitted changes) ---
+        center_y = icon_size // 2
+        left_tip_x = 1      # leftmost tip of arrowhead
+        left_base_x = 5     # base of arrowhead / end of shaft
+        left_shaft_end = 6  # right end of shaft
+        left_arrow_half = 2
+
+        painter.setPen(QPen(QColor(left_color), 1.5))
+        painter.setBrush(QBrush(QColor(left_color)))
+        painter.drawLine(left_shaft_end, center_y, left_base_x, center_y)
+        painter.setPen(QPen(Qt.PenStyle.NoPen))
+        painter.drawPolygon(QPolygon([
+            QPoint(left_tip_x, center_y),
+            QPoint(left_base_x, center_y - left_arrow_half),
+            QPoint(left_base_x, center_y + left_arrow_half),
+        ]))
+
+        # --- Down arrow on the right half (behind remote) ---
+        right_x = 10
+        down_shaft_top = 2
+        down_shaft_bottom = 8   # shaft ends at base of arrowhead
+        down_tip_y = 12         # bottommost point of arrowhead
+        down_arrow_half = 2
+
+        painter.setPen(QPen(QColor(down_color), 1.5))
+        painter.setBrush(QBrush(QColor(down_color)))
+        painter.drawLine(right_x, down_shaft_top, right_x, down_shaft_bottom)
+        painter.setPen(QPen(Qt.PenStyle.NoPen))
+        painter.drawPolygon(QPolygon([
+            QPoint(right_x, down_tip_y),
+            QPoint(right_x - down_arrow_half, down_shaft_bottom),
+            QPoint(right_x + down_arrow_half, down_shaft_bottom),
         ]))
         painter.end()
 
