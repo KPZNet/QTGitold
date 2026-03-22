@@ -123,8 +123,8 @@ class MainWindow(QMainWindow):
         self._refresh_repositories()
 
     def _apply_saved_token(self) -> None:
-        """Load the stored token (if any) and push it into the git layer."""
-        token = self._settings.load_github_token()
+        """Load the active stored token on app startup."""
+        token = self._settings.get_active_github_token()
         if token:
             set_github_token(token)
 
@@ -799,9 +799,10 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(dialog)
 
         token = get_github_token()
+        active_token_name = self._settings.get_active_token_name()
         token_html = (
-            "<span style='color:#1b5e20;'>🔑 GitHub token active</span>"
-            if token else
+            f"<span style='color:#1b5e20;'>🔑 Token active: <b>{active_token_name}</b></span>"
+            if token and active_token_name else
             "<span style='color:#b71c1c;'>⚠ No GitHub token — push may fail for private repos. "
             "<a href='settings'>Configure in Settings</a>.</span>"
         )
@@ -865,10 +866,14 @@ class MainWindow(QMainWindow):
             status_output.setVisible(True)
             status_output.clear()
             active_token = get_github_token()
+            active_token_name = self._settings.get_active_token_name()
             _append_status(f"Starting push for {repository.name} / {branch.name}…")
-            _append_status(
-                f"Auth: {'🔑 GitHub token active' if active_token else '⚠ No token — using local git credentials'}"
+            auth_msg = (
+                f"🔑 Using token: {active_token_name}"
+                if active_token and active_token_name
+                else "⚠ No token — using local git credentials"
             )
+            _append_status(f"Auth: {auth_msg}")
 
             def on_progress(repo: GitRepository, status: str) -> None:
                 self._push_signals.progress.emit(repo.path, branch.name, status)
@@ -1058,23 +1063,43 @@ class MainWindow(QMainWindow):
         super().closeEvent(event)
 
     def _show_settings(self) -> None:
-        """Open the Settings dialog; apply and persist a new token if the user saves."""
-        current_token = get_github_token() or self._settings.load_github_token()
-        dialog = ConfigDialog(current_token=current_token, parent=self)
-        dialog.token_saved.connect(self._on_token_saved)
+        """Open the Settings dialog with all stored tokens."""
+        stored_tokens = self._settings.load_github_tokens()
+        active_token_name = self._settings.get_active_token_name()
+
+        dialog = ConfigDialog(
+            stored_tokens=stored_tokens,
+            active_token_name=active_token_name,
+            parent=self,
+        )
+        dialog.tokens_saved.connect(self._on_tokens_saved)
         dialog.exec()
 
-    def _on_token_saved(self, token: str) -> None:
-        """Persist and apply the new GitHub token."""
-        self._settings.save_github_token(token)
-        set_github_token(token)
-        if token:
+    def _on_tokens_saved(self, tokens_dict: dict[str, str], active_token_name: str) -> None:
+        """Persist and apply the updated token configuration."""
+        # Remove all old tokens
+        old_tokens = self._settings.load_github_tokens()
+        for token_name in old_tokens:
+            self._settings.save_github_token(token_name, "")  # empty = delete
+
+        # Save all new tokens
+        for token_name, token_value in tokens_dict.items():
+            self._settings.save_github_token(token_name, token_value)
+
+        # Set active token
+        self._settings.set_active_token(active_token_name)
+
+        # Apply to git operations
+        active_token = self._settings.get_active_github_token()
+        set_github_token(active_token)
+
+        if active_token_name:
             self.statusBar().showMessage(
-                "GitHub token saved — all git operations will now use it."
+                f"Token '{active_token_name}' is now active for all git operations."
             )
         else:
             self.statusBar().showMessage(
-                "GitHub token cleared — git operations will use local credentials."
+                "No active token — git operations will use local credentials."
             )
 
     def _show_about(self) -> None:

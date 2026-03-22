@@ -5,8 +5,10 @@ from pathlib import Path
 from PySide6.QtCore import QByteArray, QSettings
 
 _KEYRING_SERVICE = "QTGit"
-_KEYRING_USERNAME = "github_token"
+_KEYRING_USERNAME_PREFIX = "github_token_"
 _GITHUB_TOKEN_KEY = "auth/githubToken"  # QSettings fallback key
+_GITHUB_TOKENS_KEY = "auth/githubTokens"  # List of token names
+_ACTIVE_TOKEN_KEY = "auth/activeToken"  # Currently active token name
 
 
 class AppSettings:
@@ -118,43 +120,141 @@ class AppSettings:
         self._settings.setValue(key, [int(size) for size in sizes if int(size) > 0])
         self._settings.sync()
 
-    # ── GitHub token ──────────────────────────────────────────────────────────
+    # ── GitHub tokens (multi-token support) ──────────────────────────────────
 
-    def load_github_token(self) -> str:
-        """Return the stored GitHub personal-access token, or empty string."""
+    def load_github_tokens(self) -> dict[str, str]:
+        """Return a dict of {token_name: token_value} for all stored tokens."""
+        token_names_raw = self._settings.value(_GITHUB_TOKENS_KEY, [], list)
+        if not token_names_raw:
+            # Migrate old single token if it exists
+            old_token = self._load_github_token_legacy()
+            if old_token:
+                self.save_github_token("default", old_token)
+                return {"default": old_token}
+            return {}
+
+        tokens: dict[str, str] = {}
+        for token_name in token_names_raw:
+            token = self._load_token_by_name(token_name)
+            if token:
+                tokens[token_name] = token
+        return tokens
+
+    def get_active_github_token(self) -> str:
+        """Return the currently active token value, or empty string."""
+        active_name = self._settings.value(_ACTIVE_TOKEN_KEY, "", str)
+        if not active_name:
+            return ""
+        return self._load_token_by_name(active_name)
+
+    def get_active_token_name(self) -> str:
+        """Return the name of the currently active token."""
+        return self._settings.value(_ACTIVE_TOKEN_KEY, "", str)
+
+    def save_github_token(self, token_name: str, token: str) -> None:
+        """Store a token with the given name.  If token is empty, delete it."""
+        token_name = token_name.strip()
+        if not token_name:
+            return
+
+        token_names_raw = self._settings.value(_GITHUB_TOKENS_KEY, [], list)
+        if not isinstance(token_names_raw, list):
+            token_names_raw = []
+
+        if token:
+            # Save the token
+            self._save_token_by_name(token_name, token)
+            # Add to list if not already there
+            if token_name not in token_names_raw:
+                token_names_raw.append(token_name)
+            # Set as active if no other token is active
+            if not self._settings.value(_ACTIVE_TOKEN_KEY, "", str):
+                self._settings.setValue(_ACTIVE_TOKEN_KEY, token_name)
+        else:
+            # Delete the token
+            self._delete_token_by_name(token_name)
+            # Remove from list
+            if token_name in token_names_raw:
+                token_names_raw.remove(token_name)
+            # If this was the active token, pick another one
+            if self._settings.value(_ACTIVE_TOKEN_KEY, "", str) == token_name:
+                next_active = token_names_raw[0] if token_names_raw else ""
+                self._settings.setValue(_ACTIVE_TOKEN_KEY, next_active)
+
+        self._settings.setValue(_GITHUB_TOKENS_KEY, token_names_raw)
+        self._settings.sync()
+
+    def set_active_token(self, token_name: str) -> None:
+        """Set the active token by name."""
+        token_names_raw = self._settings.value(_GITHUB_TOKENS_KEY, [], list)
+        if token_name in token_names_raw or token_name == "":
+            self._settings.setValue(_ACTIVE_TOKEN_KEY, token_name)
+            self._settings.sync()
+
+    # ── Private helpers ──────────────────────────────────────────────────────
+
+    def _load_github_token_legacy(self) -> str:
+        """Load the old single-token format for migration."""
         try:
             import keyring
-            token = keyring.get_password(_KEYRING_SERVICE, _KEYRING_USERNAME)
+            token = keyring.get_password(_KEYRING_SERVICE, _KEYRING_USERNAME_PREFIX + "default")
             if token:
                 return token
         except Exception:
             pass
-        # Fallback: plain QSettings (less secure, but always works)
-        return self._settings.value(_GITHUB_TOKEN_KEY, "", str)  # type: ignore[return-value]
+        # Fallback: check old QSettings key
+        return self._settings.value(_GITHUB_TOKEN_KEY, "", str)
 
-    def save_github_token(self, token: str) -> None:
-        """Persist *token* to the system keychain (or QSettings if unavailable)."""
+    def _load_token_by_name(self, token_name: str) -> str:
+        """Load a token by name from keyring or QSettings."""
         try:
             import keyring
+            token = keyring.get_password(_KEYRING_SERVICE, _KEYRING_USERNAME_PREFIX + token_name)
             if token:
-                keyring.set_password(_KEYRING_SERVICE, _KEYRING_USERNAME, token)
-            else:
-                try:
-                    keyring.delete_password(_KEYRING_SERVICE, _KEYRING_USERNAME)
-                except Exception:
-                    pass
-            # Remove any old QSettings copy so we don't leave plaintext lying around
-            self._settings.remove(_GITHUB_TOKEN_KEY)
+                return token
+        except Exception:
+            pass
+        # Fallback: QSettings (for backward compatibility)
+        return self._settings.value(f"auth/token_{token_name}", "", str)
+
+    def _save_token_by_name(self, token_name: str, token: str) -> None:
+        """Save a token by name to keyring or QSettings."""
+        try:
+            import keyring
+            keyring.set_password(_KEYRING_SERVICE, _KEYRING_USERNAME_PREFIX + token_name, token)
+            # Clear QSettings copy
+            self._settings.remove(f"auth/token_{token_name}")
             self._settings.sync()
             return
         except Exception:
             pass
         # Fallback: QSettings
-        if token:
-            self._settings.setValue(_GITHUB_TOKEN_KEY, token)
-        else:
-            self._settings.remove(_GITHUB_TOKEN_KEY)
+        self._settings.setValue(f"auth/token_{token_name}", token)
         self._settings.sync()
+
+    def _delete_token_by_name(self, token_name: str) -> None:
+        """Delete a token by name from keyring and QSettings."""
+        try:
+            import keyring
+            try:
+                keyring.delete_password(_KEYRING_SERVICE, _KEYRING_USERNAME_PREFIX + token_name)
+            except Exception:
+                pass
+        except Exception:
+            pass
+        # Also clear QSettings
+        self._settings.remove(f"auth/token_{token_name}")
+        self._settings.sync()
+
+    # ── Legacy single-token API (deprecated, for backward compatibility) ──────
+
+    def load_github_token(self) -> str:
+        """[DEPRECATED] Return the active GitHub token, or empty string."""
+        return self.get_active_github_token()
+
+    def save_github_token_legacy(self, token: str) -> None:
+        """[DEPRECATED] Save a single token."""
+        self.save_github_token("default", token)
 
     def _coerce_directory(self, value: object) -> Path | None:
         if not value:

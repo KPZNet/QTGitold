@@ -7,10 +7,11 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
-    QFormLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QPushButton,
     QSizePolicy,
     QTextEdit,
@@ -20,85 +21,124 @@ from PySide6.QtWidgets import (
 
 
 class ConfigDialog(QDialog):
-    """Application settings dialog.
+    """Application settings dialog with multi-token support.
 
-    Currently exposes a single setting: the GitHub personal-access token used
-    to authenticate all HTTPS git operations (fetch, pull, push, etc.).
-
-    The token is *not* shown in plain text by default — the field behaves like a
-    password box with a show/hide toggle.  A "Test Connection" button lets the
-    user verify the token against the GitHub API before saving.
+    Users can:
+    - Add new GitHub tokens with custom names
+    - Select which token is "active" (used for all git operations)
+    - Test tokens to verify they work
+    - Delete tokens
+    - Show/hide token values for security
     """
 
-    #: Emitted when the user saves a new token value.  Carries the raw token string.
-    token_saved = Signal(str)
+    #: Emitted when tokens are modified and user clicks Save.
+    #: Carries dict of {token_name: token_value} for all stored tokens,
+    #: and the name of the active token.
+    tokens_saved = Signal(dict, str)  # (tokens_dict, active_token_name)
 
-    def __init__(self, current_token: str = "", parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        stored_tokens: dict[str, str] | None = None,
+        active_token_name: str = "",
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Settings")
-        self.setMinimumWidth(540)
+        self.setWindowTitle("Settings — GitHub Tokens")
+        self.setMinimumWidth(620)
+        self.setMinimumHeight(500)
         self.setModal(True)
 
-        self._token_edit: QLineEdit
+        self._stored_tokens: dict[str, str] = stored_tokens or {}
+        self._active_token_name: str = active_token_name or ""
+        self._working_tokens: dict[str, str] = dict(self._stored_tokens)
+        self._working_active_token: str = self._active_token_name
+
+        self._token_list: QListWidget
+        self._token_input: QLineEdit
+        self._token_name_input: QLineEdit
         self._status_label: QLabel
         self._detail_box: QTextEdit
+        self._show_btn: QPushButton
 
-        self._build_ui(current_token)
+        self._build_ui()
+        self._refresh_token_list()
 
     # ── UI construction ───────────────────────────────────────────────────────
 
-    def _build_ui(self, current_token: str) -> None:
+    def _build_ui(self) -> None:
         root = QVBoxLayout(self)
         root.setSpacing(12)
 
-        # ── Section header ────────────────────────────────────────────────────
-        header = QLabel("<b>GitHub Authentication</b>")
+        header = QLabel("<b>GitHub Tokens</b>")
         root.addWidget(header)
 
         desc = QLabel(
-            "Enter a GitHub <b>Personal Access Token</b> (classic or fine-grained) to "
-            "authenticate all HTTPS git operations in this session.<br>"
-            "The token is stored in your system keychain (macOS Keychain) and never "
-            "written to disk in plain text."
+            "Store multiple GitHub Personal Access Tokens and select which one to use. "
+            "Tokens are stored securely in your system keychain.<br>"
+            "The <b>active token</b> is used for all git operations (fetch, pull, push, etc.)."
         )
         desc.setWordWrap(True)
         desc.setTextFormat(Qt.TextFormat.RichText)
         root.addWidget(desc)
 
-        # ── Token field row ───────────────────────────────────────────────────
-        form = QFormLayout()
-        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
-        root.addLayout(form)
+        list_label = QLabel("<b>Stored Tokens:</b>")
+        root.addWidget(list_label)
 
-        token_row = QWidget()
-        token_row_layout = QHBoxLayout(token_row)
-        token_row_layout.setContentsMargins(0, 0, 0, 0)
-        token_row_layout.setSpacing(6)
+        self._token_list = QListWidget()
+        self._token_list.itemSelectionChanged.connect(self._on_token_selected)
+        self._token_list.setMinimumHeight(120)
+        root.addWidget(self._token_list)
 
-        self._token_edit = QLineEdit()
-        self._token_edit.setPlaceholderText("ghp_xxxxxxxxxxxxxxxxxxxx  or  github_pat_…")
-        self._token_edit.setEchoMode(QLineEdit.EchoMode.Password)
-        self._token_edit.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
-        )
-        if current_token:
-            self._token_edit.setText(current_token)
-        token_row_layout.addWidget(self._token_edit)
+        mgmt_row = QHBoxLayout()
+        mgmt_row.setSpacing(6)
 
-        show_btn = QPushButton("Show")
-        show_btn.setFixedWidth(52)
-        show_btn.setCheckable(True)
-        show_btn.toggled.connect(self._toggle_visibility)
-        token_row_layout.addWidget(show_btn)
+        set_active_btn = QPushButton("Set Active")
+        set_active_btn.setToolTip("Use the selected token for all git operations")
+        set_active_btn.clicked.connect(self._on_set_active)
+        mgmt_row.addWidget(set_active_btn)
 
-        clear_btn = QPushButton("Clear")
-        clear_btn.setFixedWidth(52)
-        clear_btn.clicked.connect(self._clear_token)
-        token_row_layout.addWidget(clear_btn)
+        test_btn = QPushButton("Test Selected")
+        test_btn.setToolTip("Verify the selected token against GitHub API")
+        test_btn.clicked.connect(self._on_test_selected)
+        mgmt_row.addWidget(test_btn)
 
-        form.addRow("Token:", token_row)
+        delete_btn = QPushButton("Delete")
+        delete_btn.setToolTip("Delete the selected token")
+        delete_btn.clicked.connect(self._on_delete_selected)
+        mgmt_row.addWidget(delete_btn)
 
-        # ── Scope hint ────────────────────────────────────────────────────────
+        mgmt_row.addStretch()
+        root.addLayout(mgmt_row)
+
+        add_label = QLabel("<b>Add New Token:</b>")
+        root.addWidget(add_label)
+
+        name_row = QHBoxLayout()
+        name_row.setSpacing(6)
+        name_row.addWidget(QLabel("Name:"))
+        self._token_name_input = QLineEdit()
+        self._token_name_input.setPlaceholderText("e.g., 'work', 'personal', 'github-bot'")
+        self._token_name_input.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        name_row.addWidget(self._token_name_input)
+        root.addLayout(name_row)
+
+        token_row = QHBoxLayout()
+        token_row.setSpacing(6)
+        token_row.addWidget(QLabel("Token:"))
+        self._token_input = QLineEdit()
+        self._token_input.setPlaceholderText("ghp_xxxxxxxxxxxxxxxxxxxx  or  github_pat_…")
+        self._token_input.setEchoMode(QLineEdit.EchoMode.Password)
+        self._token_input.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        token_row.addWidget(self._token_input)
+
+        self._show_btn = QPushButton("Show")
+        self._show_btn.setFixedWidth(52)
+        self._show_btn.setCheckable(True)
+        self._show_btn.toggled.connect(self._toggle_visibility)
+        token_row.addWidget(self._show_btn)
+
+        root.addLayout(token_row)
+
         scope_hint = QLabel(
             "<span style='color:#555;font-size:11px;'>"
             "Required scopes: <b>repo</b> (read &amp; write) — or use a fine-grained "
@@ -109,73 +149,166 @@ class ConfigDialog(QDialog):
         scope_hint.setWordWrap(True)
         root.addWidget(scope_hint)
 
-        # ── Test connection button + status ───────────────────────────────────
-        test_row = QHBoxLayout()
-        test_btn = QPushButton("Test Connection")
-        test_btn.setToolTip("Verify the token against the GitHub API")
-        test_btn.clicked.connect(self._test_connection)
-        test_row.addWidget(test_btn)
-        test_row.addStretch()
-        root.addLayout(test_row)
+        add_btn_row = QHBoxLayout()
+        add_btn = QPushButton("Add Token")
+        add_btn.clicked.connect(self._on_add_token)
+        add_btn_row.addStretch()
+        add_btn_row.addWidget(add_btn)
+        root.addLayout(add_btn_row)
 
         self._status_label = QLabel("")
         self._status_label.setTextFormat(Qt.TextFormat.RichText)
         self._status_label.setWordWrap(True)
+        self._status_label.setMinimumHeight(30)
         root.addWidget(self._status_label)
 
         self._detail_box = QTextEdit()
         self._detail_box.setReadOnly(True)
-        self._detail_box.setFixedHeight(72)
+        self._detail_box.setFixedHeight(60)
         self._detail_box.setVisible(False)
         root.addWidget(self._detail_box)
 
-        # ── Dialog buttons ────────────────────────────────────────────────────
         button_box = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Save
-            | QDialogButtonBox.StandardButton.Cancel
+            QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
         )
         button_box.accepted.connect(self._on_save)
         button_box.rejected.connect(self.reject)
         root.addWidget(button_box)
 
-    # ── Slots ─────────────────────────────────────────────────────────────────
+    # ── Token management ──────────────────────────────────────────────────────
 
-    def _toggle_visibility(self, checked: bool) -> None:
-        sender = self.sender()
-        if checked:
-            self._token_edit.setEchoMode(QLineEdit.EchoMode.Normal)
-            if sender is not None:
-                sender.setText("Hide")  # type: ignore[attr-defined]
-        else:
-            self._token_edit.setEchoMode(QLineEdit.EchoMode.Password)
-            if sender is not None:
-                sender.setText("Show")  # type: ignore[attr-defined]
+    def _refresh_token_list(self) -> None:
+        """Rebuild the token list widget to show all tokens."""
+        self._token_list.clear()
+        for token_name in sorted(self._working_tokens.keys()):
+            is_active = token_name == self._working_active_token
+            marker = "🔑 " if is_active else "  "
+            masked_token = self._mask_token(self._working_tokens[token_name])
+            label = f"{marker}{token_name}: {masked_token}"
+            item = QListWidgetItem(label)
+            item.setData(Qt.ItemDataRole.UserRole, token_name)
+            self._token_list.addItem(item)
 
-    def _clear_token(self) -> None:
-        self._token_edit.clear()
+    def _mask_token(self, token: str) -> str:
+        """Return a masked version of the token for display."""
+        if len(token) <= 8:
+            return "••••••••"
+        return token[:4] + "•" * (len(token) - 8) + token[-4:]
+
+    def _on_token_selected(self) -> None:
+        """Clear status when user selects a different token."""
         self._set_status("", detail="")
 
-    def _test_connection(self) -> None:
-        token = self._token_edit.text().strip()
-        if not token:
+    def _toggle_visibility(self, checked: bool) -> None:
+        """Toggle between password and plain text for new token input."""
+        if checked:
+            self._token_input.setEchoMode(QLineEdit.EchoMode.Normal)
+            self._show_btn.setText("Hide")
+        else:
+            self._token_input.setEchoMode(QLineEdit.EchoMode.Password)
+            self._show_btn.setText("Show")
+
+    def _on_add_token(self) -> None:
+        """Add a new token to the working set."""
+        name = self._token_name_input.text().strip()
+        token = self._token_input.text().strip()
+
+        if not name:
             self._set_status(
-                "<span style='color:#b71c1c;'>⚠ No token entered.</span>",
+                "<span style='color:#b71c1c;'>⚠ Please enter a token name.</span>",
                 detail="",
             )
             return
 
+        if not token:
+            self._set_status(
+                "<span style='color:#b71c1c;'>⚠ Please enter a token value.</span>",
+                detail="",
+            )
+            return
+
+        if name in self._working_tokens:
+            self._set_status(
+                f"<span style='color:#b71c1c;'>⚠ Token '{name}' already exists.</span>",
+                detail="",
+            )
+            return
+
+        self._working_tokens[name] = token
+        if not self._working_active_token:
+            self._working_active_token = name
+        self._token_name_input.clear()
+        self._token_input.clear()
+        self._show_btn.setChecked(False)
+        self._refresh_token_list()
+        self._set_status(
+            f"<span style='color:#1b5e20;'>✅ Token '{name}' added.</span>",
+            detail="",
+        )
+
+    def _on_set_active(self) -> None:
+        """Mark the selected token as active."""
+        selected = self._token_list.selectedItems()
+        if not selected:
+            self._set_status(
+                "<span style='color:#b71c1c;'>⚠ Please select a token first.</span>",
+                detail="",
+            )
+            return
+
+        token_name = selected[0].data(Qt.ItemDataRole.UserRole)
+        self._working_active_token = token_name
+        self._refresh_token_list()
+        self._set_status(
+            f"<span style='color:#1b5e20;'>✅ Token '{token_name}' is now active.</span>",
+            detail="",
+        )
+
+    def _on_test_selected(self) -> None:
+        """Test the selected token."""
+        selected = self._token_list.selectedItems()
+        if not selected:
+            self._set_status(
+                "<span style='color:#b71c1c;'>⚠ Please select a token first.</span>",
+                detail="",
+            )
+            return
+
+        token_name = selected[0].data(Qt.ItemDataRole.UserRole)
+        token = self._working_tokens[token_name]
         self._set_status("Testing…", detail="")
 
-        # Use curl or the GitHub API via git credential to verify the token.
-        # We prefer curl because it has no side-effects and is universally
-        # available on macOS.
         if shutil.which("curl"):
             self._test_with_curl(token)
         else:
             self._test_with_git(token)
 
+    def _on_delete_selected(self) -> None:
+        """Delete the selected token."""
+        selected = self._token_list.selectedItems()
+        if not selected:
+            self._set_status(
+                "<span style='color:#b71c1c;'>⚠ Please select a token first.</span>",
+                detail="",
+            )
+            return
+
+        token_name = selected[0].data(Qt.ItemDataRole.UserRole)
+        del self._working_tokens[token_name]
+
+        if self._working_active_token == token_name:
+            self._working_active_token = next(iter(self._working_tokens.keys())) if self._working_tokens else ""
+
+        self._refresh_token_list()
+        self._set_status(
+            f"<span style='color:#1b5e20;'>✅ Token '{token_name}' deleted.</span>",
+            detail="",
+        )
+
+    # ── Connection testing ───────────────────────────────────────────────────
+
     def _test_with_curl(self, token: str) -> None:
-        """Call the GitHub /user endpoint and report the result."""
+        """Call GitHub /user API to test the token."""
         try:
             result = subprocess.run(
                 [
@@ -227,13 +360,12 @@ class ConfigDialog(QDialog):
             )
 
     def _test_with_git(self, token: str) -> None:
-        """Fallback: try git ls-remote with the token as the password."""
+        """Fallback: try git ls-remote with the token."""
         import os
         import tempfile
 
         env = os.environ.copy()
         env["GIT_TERMINAL_PROMPT"] = "0"
-        # Use the proper username/password askpass pattern
         safe_token = token.replace("'", "'\\''")
         helper_content = (
             "#!/bin/sh\n"
@@ -295,7 +427,10 @@ class ConfigDialog(QDialog):
                 detail=err,
             )
 
+    # ── Status display ───────────────────────────────────────────────────────
+
     def _set_status(self, html: str, detail: str) -> None:
+        """Update status and optional detail display."""
         self._status_label.setText(html)
         if detail:
             self._detail_box.setPlainText(detail)
@@ -304,13 +439,12 @@ class ConfigDialog(QDialog):
             self._detail_box.setVisible(False)
 
     def _on_save(self) -> None:
-        token = self._token_edit.text().strip()
-        self.token_saved.emit(token)
+        """Save and emit the multi-token configuration."""
+        self.tokens_saved.emit(self._working_tokens, self._working_active_token)
         self.accept()
 
     # ── Public helpers ────────────────────────────────────────────────────────
 
     def current_token(self) -> str:
         """Return the token currently entered in the field."""
-        return self._token_edit.text().strip()
-
+        return self._token_input.text().strip()
