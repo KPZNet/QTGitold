@@ -32,6 +32,24 @@ pip install -r requirements.txt
 python main.py
 ```
 
+## Desktop Shortcut (macOS)
+
+Create clickable Desktop launchers that use your project `.venv`:
+
+```bash
+python3 scripts/create_desktop_shortcut.py
+```
+
+This generates:
+
+- `~/Desktop/QTGit.command` — double-clickable shell launcher
+- `~/Desktop/QTGit.app` — native macOS app bundle (when `osacompile` is available)
+
+Both launchers will:
+- Activate your project's `.venv`
+- Set the working directory to the project root
+- Launch `main.py`
+
 ## Usage
 
 1. Launch the application.
