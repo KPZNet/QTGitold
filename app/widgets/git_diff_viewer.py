@@ -299,4 +299,205 @@ class GitDiffViewerWindow(QDialog):
         self.right_gutter.set_viewport_range(top_line, height_in_lines)
 
 
+class LocalGitDiffViewerWindow(QDialog):
+    """A window showing HEAD vs working-tree diff for one local file."""
+
+    def __init__(
+        self,
+        repository_path: Path,
+        file_path: str,
+        local_status: str | None = None,
+        parent=None,
+    ):
+        super().__init__(parent)
+        self.repository_path = repository_path
+        self.file_path = file_path
+        self.local_status = (local_status or "").strip()
+
+        self.setWindowTitle(f"Diff: {file_path} (HEAD vs Working Tree)")
+        self.resize(1400, 800)
+
+        self._build_ui()
+        self._load_diff()
+
+    def _build_ui(self) -> None:
+        layout = QVBoxLayout(self)
+
+        status_text = self._status_label(self.local_status)
+        status_color = self._status_color(self.local_status)
+        header = QLabel(
+            f"<b>File:</b> {self.file_path} | "
+            f"<b>Status:</b> <span style='color:{status_color};font-weight:600'>{status_text}</span> | "
+            f"<b>Comparison:</b> HEAD vs Working Tree"
+        )
+        layout.addWidget(header)
+
+        content_layout = QHBoxLayout()
+
+        left_layout = QVBoxLayout()
+        left_label = QLabel("Before (HEAD)")
+        left_layout.addWidget(left_label)
+
+        left_content = QHBoxLayout()
+        self.left_editor = SynchronizedPlainTextEdit()
+        self.left_gutter = DiffGutter()
+        left_content.addWidget(self.left_editor, 1)
+        left_content.addWidget(self.left_gutter)
+        left_layout.addLayout(left_content)
+
+        left_widget = QWidget()
+        left_widget.setLayout(left_layout)
+        content_layout.addWidget(left_widget, 1)
+
+        right_layout = QVBoxLayout()
+        right_label = QLabel("After (Working Tree)")
+        right_layout.addWidget(right_label)
+
+        right_content = QHBoxLayout()
+        self.right_editor = SynchronizedPlainTextEdit()
+        self.right_gutter = DiffGutter()
+        right_content.addWidget(self.right_editor, 1)
+        right_content.addWidget(self.right_gutter)
+        right_layout.addLayout(right_content)
+
+        right_widget = QWidget()
+        right_widget.setLayout(right_layout)
+        content_layout.addWidget(right_widget, 1)
+
+        content = QWidget()
+        content.setLayout(content_layout)
+        layout.addWidget(content, 1)
+
+        self.left_editor.set_sync_partner(self.right_editor)
+        self.right_editor.set_sync_partner(self.left_editor)
+
+        self.left_editor.verticalScrollBar().valueChanged.connect(self._update_gutter_viewports)
+        self.right_editor.verticalScrollBar().valueChanged.connect(self._update_gutter_viewports)
+
+    def _load_diff(self) -> None:
+        try:
+            old_content = self._get_head_file_content()
+            new_content = self._get_worktree_file_content()
+
+            self.left_editor.setPlainText(old_content)
+            self.right_editor.setPlainText(new_content)
+
+            self._highlight_diffs(old_content, new_content)
+            self._update_gutter_viewports()
+        except Exception as exc:
+            self.left_editor.setPlainText(f"Error loading local diff: {exc}")
+            self.right_editor.setPlainText("")
+
+    def _get_head_file_content(self) -> str:
+        try:
+            result = subprocess.run(
+                ["git", "-C", str(self.repository_path), "show", f"HEAD:{self.file_path}"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if result.returncode == 0:
+                return result.stdout
+            return ""
+        except Exception as exc:
+            return f"Error: {exc}"
+
+    def _get_worktree_file_content(self) -> str:
+        file_on_disk = self.repository_path / self.file_path
+        try:
+            if not file_on_disk.exists() or file_on_disk.is_dir():
+                return ""
+            return file_on_disk.read_text(encoding="utf-8", errors="replace")
+        except Exception as exc:
+            return f"Error: {exc}"
+
+    def _status_label(self, status_code: str) -> str:
+        normalized = status_code.strip()
+        if not normalized:
+            return "unknown"
+
+        if normalized == "??":
+            return "untracked"
+        if normalized.startswith("R"):
+            return "renamed"
+        if normalized.startswith("D") or normalized.endswith("D"):
+            return "deleted"
+        if normalized.startswith("A") or normalized.endswith("A"):
+            return "added"
+        if normalized.startswith("M") or normalized.endswith("M"):
+            return "modified"
+
+        return normalized
+
+    def _status_color(self, status_code: str) -> str:
+        normalized = status_code.strip()
+        if not normalized:
+            return "#616161"
+
+        if normalized == "??":
+            return "#455a64"
+        if normalized.startswith("R"):
+            return "#6a1b9a"
+        if normalized.startswith("D") or normalized.endswith("D"):
+            return "#c62828"
+        if normalized.startswith("A") or normalized.endswith("A"):
+            return "#2e7d32"
+        if normalized.startswith("M") or normalized.endswith("M"):
+            return "#1565c0"
+
+        return "#616161"
+
+    def _highlight_diffs(self, old_content: str, new_content: str) -> None:
+        old_lines = old_content.splitlines(keepends=False) if old_content else []
+        new_lines = new_content.splitlines(keepends=False) if new_content else []
+
+        left_diff_ranges = []
+        right_diff_ranges = []
+
+        matcher = SequenceMatcher(None, old_lines, new_lines)
+        for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+            if tag == "replace":
+                left_diff_ranges.append((i1, i2, "modify"))
+                right_diff_ranges.append((j1, j2, "modify"))
+                for line_num in range(i1, i2):
+                    self._highlight_line(self.left_editor, line_num, QColor(255, 200, 200))
+                for line_num in range(j1, j2):
+                    self._highlight_line(self.right_editor, line_num, QColor(200, 255, 200))
+            elif tag == "delete":
+                left_diff_ranges.append((i1, i2, "remove"))
+                for line_num in range(i1, i2):
+                    self._highlight_line(self.left_editor, line_num, QColor(255, 100, 100))
+            elif tag == "insert":
+                right_diff_ranges.append((j1, j2, "add"))
+                for line_num in range(j1, j2):
+                    self._highlight_line(self.right_editor, line_num, QColor(100, 255, 100))
+
+        self.left_gutter.set_diff_ranges(left_diff_ranges, len(old_lines))
+        self.right_gutter.set_diff_ranges(right_diff_ranges, len(new_lines))
+
+    def _highlight_line(self, editor: QPlainTextEdit, line_num: int, color: QColor) -> None:
+        if line_num < 0:
+            return
+
+        cursor = QTextCursor(editor.document())
+        cursor.movePosition(QTextCursor.MoveOperation.Start)
+        for _ in range(line_num):
+            cursor.movePosition(QTextCursor.MoveOperation.Down)
+        cursor.movePosition(QTextCursor.MoveOperation.StartOfLine)
+        cursor.movePosition(QTextCursor.MoveOperation.EndOfLine, QTextCursor.MoveMode.KeepAnchor)
+
+        fmt = cursor.charFormat()
+        fmt.setBackground(color)
+        cursor.setCharFormat(fmt)
+
+    def _update_gutter_viewports(self) -> None:
+        block = self.left_editor.firstVisibleBlock()
+        top_line = block.blockNumber()
+        metrics = self.left_editor.fontMetrics()
+        height_in_lines = self.left_editor.height() // metrics.lineSpacing()
+
+        self.left_gutter.set_viewport_range(top_line, height_in_lines)
+        self.right_gutter.set_viewport_range(top_line, height_in_lines)
+
+
 

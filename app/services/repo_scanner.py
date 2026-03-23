@@ -143,6 +143,16 @@ class PushResult:
 
 
 @dataclass(frozen=True)
+class CommitResult:
+    repository: GitRepository
+    branch_name: str
+    success: bool
+    output: str
+    error: str
+    created_commit: bool
+
+
+@dataclass(frozen=True)
 class SyncToRemoteResult:
     repository: GitRepository
     branch_name: str
@@ -1042,5 +1052,297 @@ def push_repository(
         success=False,
         output=push_stdout,
         error=push_stderr or err_line,
+    )
+
+
+def commit_overview_files(
+    repository: GitRepository,
+    branch: GitBranch,
+    limit: int = 30,
+) -> list[tuple[str, str, str]]:
+    """Return file rows for the commit popup.
+
+    Rows include local worktree changes and files from recent committed changes.
+    Each row is (source, status, path) where source is either "Local" or
+    a short commit SHA.
+    """
+    if shutil.which("git") is None:
+        return []
+
+    local_rows = _local_change_file_rows(repository.path)
+    committed_rows = _committed_change_file_rows(repository.path, branch.name, limit)
+    return local_rows + committed_rows
+
+
+def _local_change_file_rows(repo_path: Path) -> list[tuple[str, str, str]]:
+    try:
+        completed = subprocess.run(
+            ["git", "-C", str(repo_path), "status", "--porcelain"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+
+    rows: list[tuple[str, str, str]] = []
+    for raw_line in completed.stdout.splitlines():
+        parsed = _parse_porcelain_line(raw_line)
+        if parsed is None:
+            continue
+        status, path = parsed
+        rows.append(("Local", status, path))
+
+    return rows
+
+
+def _committed_change_file_rows(
+    repo_path: Path,
+    branch_name: str,
+    limit: int,
+) -> list[tuple[str, str, str]]:
+    try:
+        completed = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(repo_path),
+                "log",
+                branch_name,
+                "-n",
+                str(limit),
+                "--name-status",
+                "--pretty=format:__COMMIT__%h",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+
+    rows: list[tuple[str, str, str]] = []
+    commit_sha = ""
+    for raw_line in completed.stdout.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+
+        if line.startswith("__COMMIT__"):
+            commit_sha = line.replace("__COMMIT__", "", 1).strip() or "-"
+            continue
+
+        parsed = _parse_name_status_line(line)
+        if parsed is None:
+            continue
+        status, path = parsed
+        rows.append((commit_sha or "-", status, path))
+
+    return rows
+
+
+def _parse_porcelain_line(raw_line: str) -> tuple[str, str] | None:
+    if len(raw_line) < 3:
+        return None
+
+    status_code = raw_line[:2]
+    path_part = raw_line[3:].strip()
+    if not path_part:
+        return None
+
+    display_path = path_part.split(" -> ")[-1].strip() or path_part
+    status = status_code.strip() or "M"
+    return status, display_path
+
+
+def _parse_name_status_line(raw_line: str) -> tuple[str, str] | None:
+    parts = raw_line.split("\t")
+    if len(parts) < 2:
+        return None
+
+    status = parts[0].strip() or "-"
+    if len(parts) == 2:
+        display_path = parts[1].strip() or "-"
+    else:
+        display_path = parts[-1].strip() or "-"
+
+    return status, display_path
+
+
+def commit_local_changes(
+    repository: GitRepository,
+    branch: GitBranch,
+    commit_message: str,
+) -> CommitResult:
+    """Stage and commit local changes for the active branch."""
+    if shutil.which("git") is None:
+        return CommitResult(
+            repository=repository,
+            branch_name=branch.name,
+            success=False,
+            output="",
+            error="git not found on PATH",
+            created_commit=False,
+        )
+
+    try:
+        add_result = subprocess.run(
+            ["git", "-C", str(repository.path), "add", "-A"],
+            capture_output=True,
+            text=True,
+        )
+    except OSError as exc:
+        return CommitResult(
+            repository=repository,
+            branch_name=branch.name,
+            success=False,
+            output="",
+            error=str(exc),
+            created_commit=False,
+        )
+
+    if add_result.returncode != 0:
+        return CommitResult(
+            repository=repository,
+            branch_name=branch.name,
+            success=False,
+            output=add_result.stdout.strip(),
+            error=add_result.stderr.strip() or "Failed to stage changes.",
+            created_commit=False,
+        )
+
+    try:
+        commit_result = subprocess.run(
+            ["git", "-C", str(repository.path), "commit", "-m", commit_message],
+            capture_output=True,
+            text=True,
+        )
+    except OSError as exc:
+        return CommitResult(
+            repository=repository,
+            branch_name=branch.name,
+            success=False,
+            output="",
+            error=str(exc),
+            created_commit=False,
+        )
+
+    stdout = commit_result.stdout.strip()
+    stderr = commit_result.stderr.strip()
+    nothing_to_commit = (
+        commit_result.returncode == 1
+        and ("nothing to commit" in stdout or "nothing to commit" in stderr)
+    )
+
+    if nothing_to_commit:
+        return CommitResult(
+            repository=repository,
+            branch_name=branch.name,
+            success=True,
+            output=stdout or stderr,
+            error="",
+            created_commit=False,
+        )
+
+    if commit_result.returncode != 0:
+        return CommitResult(
+            repository=repository,
+            branch_name=branch.name,
+            success=False,
+            output=stdout,
+            error=stderr or f"git commit exited {commit_result.returncode}",
+            created_commit=False,
+        )
+
+    return CommitResult(
+        repository=repository,
+        branch_name=branch.name,
+        success=True,
+        output=stdout,
+        error="",
+        created_commit=True,
+    )
+
+
+def push_branch_commits(
+    repository: GitRepository,
+    branch: GitBranch,
+) -> PushResult:
+    """Push all local commits for a branch without creating a new commit."""
+    if shutil.which("git") is None:
+        return PushResult(
+            repository=repository,
+            branch_name=branch.name,
+            success=False,
+            output="",
+            error="git not found on PATH",
+        )
+
+    remote_name = "origin"
+    refspec: str | None = None
+    if branch.upstream and "/" in branch.upstream:
+        remote_name, remote_branch = branch.upstream.split("/", 1)
+        refspec = f"{branch.name}:{remote_branch}"
+
+    authed_url: str | None = None
+    if _github_token:
+        try:
+            url_result = subprocess.run(
+                ["git", "-C", str(repository.path), "remote", "get-url", remote_name],
+                capture_output=True,
+                text=True,
+            )
+            raw_url = url_result.stdout.strip()
+            if raw_url.startswith("https://"):
+                safe_token = _github_token.replace("@", "%40")
+                authed_url = raw_url.replace(
+                    "https://",
+                    f"https://x-token:{safe_token}@",
+                    1,
+                )
+        except Exception:
+            authed_url = None
+
+    if authed_url:
+        push_args = ["git", "-C", str(repository.path), "push", authed_url]
+    else:
+        push_args = ["git", "-C", str(repository.path), "push", remote_name]
+
+    if refspec:
+        push_args.append(refspec)
+
+    try:
+        push_result = subprocess.run(
+            push_args,
+            capture_output=True,
+            text=True,
+            env=_git_env(),
+        )
+    except OSError as exc:
+        return PushResult(
+            repository=repository,
+            branch_name=branch.name,
+            success=False,
+            output="",
+            error=str(exc),
+        )
+
+    stdout = push_result.stdout.strip()
+    stderr = push_result.stderr.strip()
+    if push_result.returncode == 0:
+        return PushResult(
+            repository=repository,
+            branch_name=branch.name,
+            success=True,
+            output=stdout or stderr,
+            error="",
+        )
+
+    return PushResult(
+        repository=repository,
+        branch_name=branch.name,
+        success=False,
+        output=stdout,
+        error=stderr or f"git push exited {push_result.returncode}",
     )
 
