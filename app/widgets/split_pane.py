@@ -1121,12 +1121,14 @@ class RightSplitPane(QSplitter):
         repository_path: Path,
         branch: GitBranch,
     ) -> list[tuple[str, str, str, str]]:
-        """Return a LOCAL row (if dirty) followed by unpushed commits for a branch."""
+        """Return a LOCAL row (if dirty), followed by unpushed commits, then last 30 commits."""
         rows: list[tuple[str, str, str, str]] = []
 
         if self._local_file_rows_for_path(repository_path):
             rows.append(("LOCAL", "-", "-", "Local working tree changes"))
 
+        # Unpushed commits
+        unpushed_shas: set[str] = set()
         if branch.upstream:
             revspec = f"{branch.upstream}..{branch.name}"
         else:
@@ -1149,6 +1151,29 @@ class RightSplitPane(QSplitter):
                 if len(parts) != 4:
                     continue
                 sha, date, author, subject = [p.strip() for p in parts]
+                unpushed_shas.add(sha)
+                rows.append((sha or "-", date or "-", author or "-", subject or "-"))
+
+        # Last 30 commits on the branch (skip any already shown as unpushed)
+        history_output = self._run_git_command(
+            repository_path,
+            "log",
+            branch.name,
+            "-n",
+            "30",
+            "--date=short",
+            "--pretty=format:%h%x1f%ad%x1f%an%x1f%s",
+        )
+        if history_output is not None:
+            for line in history_output.splitlines():
+                if not line.strip():
+                    continue
+                parts = line.split("\x1f", maxsplit=3)
+                if len(parts) != 4:
+                    continue
+                sha, date, author, subject = [p.strip() for p in parts]
+                if sha in unpushed_shas:
+                    continue
                 rows.append((sha or "-", date or "-", author or "-", subject or "-"))
 
         return rows
