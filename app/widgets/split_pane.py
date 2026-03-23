@@ -88,10 +88,10 @@ class CommitListPanel(QFrame):
         self._table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self._table.setAlternatingRowColors(False)
         self._table.verticalHeader().setVisible(False)
-        self._table.horizontalHeader().setStretchLastSection(True)
+        self._table.horizontalHeader().setStretchLastSection(False)
         for col in range(self._table.columnCount()):
             self._table.horizontalHeader().setSectionResizeMode(
-                col, QHeaderView.ResizeMode.ResizeToContents
+                col, QHeaderView.ResizeMode.Interactive
             )
         _apply_no_hover_highlight(self._table)
         self._table.itemClicked.connect(self._handle_item_clicked)
@@ -104,6 +104,16 @@ class CommitListPanel(QFrame):
         self.show_commits([], COMMIT_LIST_EMPTY_TEXT)
 
         self._last_emitted_commit_sha: str | None = None
+
+    def column_sizes(self) -> list[int]:
+        return [self._table.columnWidth(col) for col in range(self._table.columnCount())]
+
+    def set_column_sizes(self, sizes: list[int]) -> None:
+        for col, size in enumerate(sizes):
+            if col >= self._table.columnCount():
+                break
+            if size > 0:
+                self._table.setColumnWidth(col, size)
 
     def show_commits(
         self,
@@ -161,10 +171,10 @@ class CommitFilesPanel(QFrame):
         self._table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self._table.setAlternatingRowColors(False)
         self._table.verticalHeader().setVisible(False)
-        self._table.horizontalHeader().setStretchLastSection(True)
+        self._table.horizontalHeader().setStretchLastSection(False)
         for col in range(self._table.columnCount()):
             self._table.horizontalHeader().setSectionResizeMode(
-                col, QHeaderView.ResizeMode.ResizeToContents
+                col, QHeaderView.ResizeMode.Interactive
             )
         _apply_no_hover_highlight(self._table)
         self._table.itemClicked.connect(self._handle_item_clicked)
@@ -176,6 +186,16 @@ class CommitFilesPanel(QFrame):
         layout.addWidget(self._table)
 
         self.show_files([], COMMIT_FILES_EMPTY_TEXT)
+
+    def column_sizes(self) -> list[int]:
+        return [self._table.columnWidth(col) for col in range(self._table.columnCount())]
+
+    def set_column_sizes(self, sizes: list[int]) -> None:
+        for col, size in enumerate(sizes):
+            if col >= self._table.columnCount():
+                break
+            if size > 0:
+                self._table.setColumnWidth(col, size)
 
     def show_files(
         self,
@@ -386,6 +406,7 @@ class RightSplitPane(QSplitter):
         self._commits_panel = CommitListPanel("Recent Commits (Last 30)")
         self._commit_files_panel = CommitFilesPanel("Files In Selected Commit")
         self._commit_histogram_panel = CommitHistogramPanel("Commit Histogram (Last 30 Days)")
+        self._content_splitter = QSplitter(Qt.Orientation.Horizontal, self)
         self._latest_result: RepoScanResult | None = None
         self._selected_repository_path: Path | None = None
         self._selected_context_label = ""
@@ -395,19 +416,41 @@ class RightSplitPane(QSplitter):
         self._commit_files_panel.file_double_clicked.connect(self._handle_file_double_clicked)
 
         self.addWidget(self._summary_panel)
-        self.addWidget(self._commits_panel)
-        self.addWidget(self._commit_files_panel)
+        self._content_splitter.addWidget(self._commits_panel)
+        self._content_splitter.addWidget(self._commit_files_panel)
+        self._content_splitter.setCollapsible(0, False)
+        self._content_splitter.setCollapsible(1, False)
+        self._content_splitter.setSizes([540, 540])
+        self.addWidget(self._content_splitter)
         self.addWidget(self._commit_histogram_panel)
         self.setCollapsible(0, False)
         self.setCollapsible(1, False)
         self.setCollapsible(2, False)
-        self.setCollapsible(3, False)
-        self.setSizes([360, 250, 190, 150])
+        self.setSizes([360, 450, 150])
 
         self._summary_panel.set_body("Choose a directory from the toolbar to begin.")
         self._commits_panel.show_commits([], COMMIT_LIST_EMPTY_TEXT)
         self._commit_files_panel.show_files([], COMMIT_FILES_EMPTY_TEXT)
         self._commit_histogram_panel.show_empty("No commit data")
+
+    def content_splitter_sizes(self) -> list[int]:
+        return self._content_splitter.sizes()
+
+    def set_content_splitter_sizes(self, sizes: list[int]) -> None:
+        if sizes:
+            self._content_splitter.setSizes(sizes)
+
+    def commit_column_sizes(self) -> list[int]:
+        return self._commits_panel.column_sizes()
+
+    def set_commit_column_sizes(self, sizes: list[int]) -> None:
+        self._commits_panel.set_column_sizes(sizes)
+
+    def file_column_sizes(self) -> list[int]:
+        return self._commit_files_panel.column_sizes()
+
+    def set_file_column_sizes(self, sizes: list[int]) -> None:
+        self._commit_files_panel.set_column_sizes(sizes)
 
     def update_context(self, directory: Path, result: RepoScanResult) -> None:
         self._latest_result = result

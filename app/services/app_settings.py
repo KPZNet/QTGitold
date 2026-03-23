@@ -17,6 +17,9 @@ class AppSettings:
     _WINDOW_GEOMETRY_KEY = "window/geometry"
     _MAIN_SPLITTER_SIZES_KEY = "window/mainSplitterSizes"
     _RIGHT_SPLITTER_SIZES_KEY = "window/rightSplitterSizes"
+    _RIGHT_CONTENT_SPLITTER_SIZES_KEY = "window/rightContentSplitterSizes"
+    _RIGHT_COMMIT_COLUMN_SIZES_KEY = "window/rightCommitColumnSizes"
+    _RIGHT_FILE_COLUMN_SIZES_KEY = "window/rightFileColumnSizes"
     _COMMIT_DIALOG_SIZE_KEY = "window/commitDialogSize"
     _COMMIT_DIALOG_MAIN_SPLITTER_SIZES_KEY = "window/commitDialogMainSplitterSizes"
     _COMMIT_DIALOG_TOP_SPLITTER_SIZES_KEY = "window/commitDialogTopSplitterSizes"
@@ -101,6 +104,24 @@ class AppSettings:
 
     def save_right_splitter_sizes(self, sizes: list[int]) -> None:
         self._save_sizes(self._RIGHT_SPLITTER_SIZES_KEY, sizes)
+
+    def load_right_content_splitter_sizes(self) -> list[int] | None:
+        return self._load_sizes(self._RIGHT_CONTENT_SPLITTER_SIZES_KEY)
+
+    def save_right_content_splitter_sizes(self, sizes: list[int]) -> None:
+        self._save_sizes(self._RIGHT_CONTENT_SPLITTER_SIZES_KEY, sizes)
+
+    def load_right_commit_column_sizes(self) -> list[int] | None:
+        return self._load_sizes(self._RIGHT_COMMIT_COLUMN_SIZES_KEY)
+
+    def save_right_commit_column_sizes(self, sizes: list[int]) -> None:
+        self._save_sizes(self._RIGHT_COMMIT_COLUMN_SIZES_KEY, sizes)
+
+    def load_right_file_column_sizes(self) -> list[int] | None:
+        return self._load_sizes(self._RIGHT_FILE_COLUMN_SIZES_KEY)
+
+    def save_right_file_column_sizes(self, sizes: list[int]) -> None:
+        self._save_sizes(self._RIGHT_FILE_COLUMN_SIZES_KEY, sizes)
 
     def load_commit_dialog_size(self) -> tuple[int, int] | None:
         sizes = self._load_sizes(self._COMMIT_DIALOG_SIZE_KEY)

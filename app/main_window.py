@@ -1182,11 +1182,26 @@ class MainWindow(QMainWindow):
         if right_splitter_sizes is not None:
             self._right_pane.setSizes(right_splitter_sizes)
 
+        right_content_splitter_sizes = self._settings.load_right_content_splitter_sizes()
+        if right_content_splitter_sizes is not None:
+            self._right_pane.set_content_splitter_sizes(right_content_splitter_sizes)
+
+        right_commit_column_sizes = self._settings.load_right_commit_column_sizes()
+        if right_commit_column_sizes is not None:
+            self._right_pane.set_commit_column_sizes(right_commit_column_sizes)
+
+        right_file_column_sizes = self._settings.load_right_file_column_sizes()
+        if right_file_column_sizes is not None:
+            self._right_pane.set_file_column_sizes(right_file_column_sizes)
+
     def closeEvent(self, event: QCloseEvent) -> None:
         self._settings.save_window_geometry(self.saveGeometry())
         if self._main_splitter is not None:
             self._settings.save_main_splitter_sizes(self._main_splitter.sizes())
         self._settings.save_right_splitter_sizes(self._right_pane.sizes())
+        self._settings.save_right_content_splitter_sizes(self._right_pane.content_splitter_sizes())
+        self._settings.save_right_commit_column_sizes(self._right_pane.commit_column_sizes())
+        self._settings.save_right_file_column_sizes(self._right_pane.file_column_sizes())
         super().closeEvent(event)
 
     def _show_settings(self) -> None:
