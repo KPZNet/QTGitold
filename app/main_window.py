@@ -39,6 +39,7 @@ from app.services.repo_scanner import (
     get_github_token,
     pull_repository,
     push_repository,
+    refresh_repository_remote,
     scan_repositories_live,
     set_github_token,
     sync_active_branch_to_remote,
@@ -956,8 +957,10 @@ class MainWindow(QMainWindow):
         """Handle push completion: update status bar and refresh tree."""
         repo = result.repository
         branch_name = result.branch_name
+        should_refresh_from_remote = False
         if result.success:
             final_status = "✓ Pushed"
+            should_refresh_from_remote = True
             self.statusBar().showMessage(
                 f"{repo.name}: push of '{branch_name}' completed successfully."
             )
@@ -968,7 +971,23 @@ class MainWindow(QMainWindow):
                 f"{repo.name}: push of '{branch_name}' failed — {err_summary}"
             )
         self._repo_tree.set_push_status(repo.path, branch_name, final_status)
-        # Refresh tree (no network) so sync indicators are up-to-date after the push
+        if should_refresh_from_remote:
+            # Successful push: refresh only the pushed repository's remote refs,
+            # then perform a local-only scan to rebuild sync indicators.
+            self.statusBar().showMessage(
+                f"{repo.name}: push succeeded. Refreshing branch status…"
+            )
+
+            def _refresh_after_push_worker() -> None:
+                refresh_repository_remote(repo.path)
+                refreshed = find_git_repositories(self._current_directory)
+                self._refresh_signals.scan_complete.emit(refreshed)
+
+            thread = threading.Thread(target=_refresh_after_push_worker, daemon=True)
+            thread.start()
+            return
+
+        # Push failed: keep the faster local-only rescan to refresh branch state.
         self._scan_directory(self._current_directory, remember_directory=False)
 
     def _pull_all(self) -> None:
