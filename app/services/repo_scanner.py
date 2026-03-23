@@ -252,15 +252,6 @@ def _fetch_repository(repo_path: Path) -> None:
         pass
 
 
-def refresh_repository_remote(repo_path: Path) -> None:
-    """Refresh remote-tracking refs for one repository.
-
-    This is a lightweight wrapper used by UI flows that only need one repo
-    (for example, immediately after a successful push).
-    """
-    _fetch_repository(repo_path)
-
-
 def _collect_repo_paths(directory: Path) -> tuple[list[Path], int]:
     """Walk *directory* and return (repo_paths, scanned_directories).
 
