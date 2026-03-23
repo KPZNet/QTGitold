@@ -136,7 +136,6 @@ class RemotesDialog(QDialog):
                 f"Successfully checked out '{remote_branch.name}' as a local tracking branch.",
             )
             self.branch_checked_out.emit(self._repository, remote_branch.name)
-            self.accept()
         else:
             error = result.error or result.output or "Unknown error"
             QMessageBox.warning(
