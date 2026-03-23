@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.services.repo_scanner import GitBranch, GitRepository, RepoScanResult
+from app.widgets.git_diff_viewer import LocalGitDiffViewerWindow
 
 
 COMMIT_LIST_EMPTY_TEXT = "Select a repository or branch to view commit history."
@@ -196,6 +197,14 @@ class CommitFilesPanel(QFrame):
                 break
             if size > 0:
                 self._table.setColumnWidth(col, size)
+
+    def selected_file_status(self) -> str:
+        selected = self._table.selectionModel().selectedRows()
+        if not selected:
+            return ""
+        row = selected[0].row()
+        item = self._table.item(row, 0)
+        return item.text().strip() if item is not None else ""
 
     def show_files(
         self,
@@ -414,6 +423,8 @@ class RightSplitPane(QSplitter):
 
         self._commits_panel.commit_selected.connect(self._handle_commit_selected)
         self._commit_files_panel.file_double_clicked.connect(self._handle_file_double_clicked)
+        self._diff_windows: list = []
+        self._selected_branch: GitBranch | None = None
 
         self.addWidget(self._summary_panel)
         self._content_splitter.addWidget(self._commits_panel)
@@ -519,10 +530,11 @@ class RightSplitPane(QSplitter):
             return
 
         self._show_top_only_html(self._build_branch_details(repository, branch))
-        commits = self._recent_commit_rows(repository.path, branch.name, 30)
-        context_label = f"{repository.name} - {branch.name}"
+        commits = self._local_unpushed_commit_rows(repository.path, branch)
+        context_label = f"{repository.name} - {branch.name} · local changes & unpushed commits"
         self._selected_repository_path = repository.path
         self._selected_context_label = context_label
+        self._selected_branch = branch
         self._commit_files_panel.show_files([], COMMIT_FILES_EMPTY_TEXT)
         self._commits_panel.show_commits(commits, context_label)
         commits_by_date = self._commit_frequency_data(repository.path, branch.name)
@@ -533,6 +545,15 @@ class RightSplitPane(QSplitter):
         if self._selected_repository_path is None:
             self._commit_files_panel.show_files([], COMMIT_FILES_EMPTY_TEXT)
             self._commit_histogram_panel.show_empty("No commit data")
+            return
+
+        if commit_sha == "LOCAL":
+            local_files = self._local_file_rows_for_path(self._selected_repository_path)
+            context_text = f"{self._selected_context_label} :: Local changes"
+            if not local_files:
+                self._commit_files_panel.show_files([], f"{context_text} (no local changes)")
+            else:
+                self._commit_files_panel.show_files(local_files, context_text)
             return
 
         commit_files = self._commit_file_rows(self._selected_repository_path, commit_sha)
@@ -548,11 +569,29 @@ class RightSplitPane(QSplitter):
         self._commit_histogram_panel.show_histogram(commits_by_date)
 
     def _handle_file_double_clicked(self, file_path: str) -> None:
-        """Handle file double-click and emit signal to parent."""
+        """Handle file double-click; open local diff or emit signal to parent."""
         if self._selected_commit_sha is None:
             return
 
+        if self._selected_commit_sha == "LOCAL":
+            if self._selected_repository_path is None:
+                return
+            status = self._commit_files_panel.selected_file_status()
+            diff_viewer = LocalGitDiffViewerWindow(
+                repository_path=self._selected_repository_path,
+                file_path=file_path,
+                local_status=status,
+                parent=self,
+            )
+            self._diff_windows.append(diff_viewer)
+            diff_viewer.destroyed.connect(lambda _: self._prune_diff_windows())
+            diff_viewer.show()
+            return
+
         self.file_double_clicked.emit(self._selected_commit_sha, file_path)
+
+    def _prune_diff_windows(self) -> None:
+        self._diff_windows = [w for w in self._diff_windows if w is not None]
 
     def _repo_overview_text(self, result: RepoScanResult) -> str:
         repo_lines = []
@@ -1054,6 +1093,68 @@ class RightSplitPane(QSplitter):
 
         lines = [line for line in output.splitlines() if line.strip()]
         return lines
+
+    def _local_unpushed_commit_rows(
+        self,
+        repository_path: Path,
+        branch: GitBranch,
+    ) -> list[tuple[str, str, str, str]]:
+        """Return a LOCAL row (if dirty) followed by unpushed commits for a branch."""
+        rows: list[tuple[str, str, str, str]] = []
+
+        if self._local_file_rows_for_path(repository_path):
+            rows.append(("LOCAL", "-", "-", "Local working tree changes"))
+
+        if branch.upstream:
+            revspec = f"{branch.upstream}..{branch.name}"
+        else:
+            revspec = branch.name
+
+        output = self._run_git_command(
+            repository_path,
+            "log",
+            revspec,
+            "-n",
+            "40",
+            "--date=short",
+            "--pretty=format:%h%x1f%ad%x1f%an%x1f%s",
+        )
+        if output is not None:
+            for line in output.splitlines():
+                if not line.strip():
+                    continue
+                parts = line.split("\x1f", maxsplit=3)
+                if len(parts) != 4:
+                    continue
+                sha, date, author, subject = [p.strip() for p in parts]
+                rows.append((sha or "-", date or "-", author or "-", subject or "-"))
+
+        return rows
+
+    def _local_file_rows_for_path(
+        self,
+        repository_path: Path,
+    ) -> list[tuple[str, str, str, str]]:
+        """Return file rows for the working tree using git status --porcelain."""
+        output = self._run_git_command(repository_path, "status", "--porcelain")
+        if output is None:
+            return []
+
+        rows: list[tuple[str, str, str, str]] = []
+        for raw_line in output.splitlines():
+            if len(raw_line) < 2:
+                continue
+            parts = raw_line.split(maxsplit=1)
+            if len(parts) < 2:
+                continue
+            status_code = parts[0].strip() or "M"
+            path = parts[1].strip()
+            if not path:
+                continue
+            display_path = path.split(" -> ")[-1].strip() or path
+            rows.append((status_code, "-", "-", display_path))
+
+        return rows
 
     def _recent_commit_rows_all_branches(
         self,
