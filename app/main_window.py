@@ -121,6 +121,7 @@ class MainWindow(QMainWindow):
         self._repo_tree.push_requested.connect(self._handle_push_requested)
         self._repo_tree.pull_branch_requested.connect(self._handle_pull_branch_requested)
         self._repo_tree.commit_requested.connect(self._handle_commit_requested)
+        self._right_pane.commit_requested.connect(self._handle_commit_requested)
         self._right_pane.file_double_clicked.connect(self._handle_file_double_clicked)
 
         self.setWindowTitle("QTGit")
