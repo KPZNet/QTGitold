@@ -22,6 +22,8 @@ from PySide6.QtWidgets import (
     QLabel,
     QPlainTextEdit,
     QTextEdit,
+    QSizePolicy,
+    QWidget,
 )
 
 from app.services.app_settings import AppSettings
@@ -155,12 +157,6 @@ class MainWindow(QMainWindow):
         recent_button.setMenu(self._recent_menu)
         toolbar.addWidget(recent_button)
 
-        self._directory_display = QLineEdit(self)
-        self._directory_display.setReadOnly(True)
-        self._directory_display.setMinimumWidth(360)
-        self._directory_display.setToolTip("Current browse directory")
-        toolbar.addWidget(self._directory_display)
-
         self._refresh_action = QAction("Refresh", self)
         self._refresh_action.setToolTip("Re-scan repositories and update sync status")
         self._refresh_action.triggered.connect(self._refresh_repositories)
@@ -183,6 +179,16 @@ class MainWindow(QMainWindow):
         )
         self._clean_action.triggered.connect(self._clean_all_repositories)
         toolbar.addAction(self._clean_action)
+
+        self._directory_display = QLineEdit(self)
+        self._directory_display.setReadOnly(True)
+        self._directory_display.setMinimumWidth(360)
+        self._directory_display.setToolTip("Current browse directory")
+        toolbar.addWidget(self._directory_display)
+
+        spacer = QWidget(self)
+        spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        toolbar.addWidget(spacer)
 
         settings_action = QAction("Settings", self)
         settings_action.setToolTip("Configure GitHub token and other preferences")
