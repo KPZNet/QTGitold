@@ -17,6 +17,11 @@ class AppSettings:
     _WINDOW_GEOMETRY_KEY = "window/geometry"
     _MAIN_SPLITTER_SIZES_KEY = "window/mainSplitterSizes"
     _RIGHT_SPLITTER_SIZES_KEY = "window/rightSplitterSizes"
+    _COMMIT_DIALOG_SIZE_KEY = "window/commitDialogSize"
+    _COMMIT_DIALOG_MAIN_SPLITTER_SIZES_KEY = "window/commitDialogMainSplitterSizes"
+    _COMMIT_DIALOG_TOP_SPLITTER_SIZES_KEY = "window/commitDialogTopSplitterSizes"
+    _COMMIT_DIALOG_COMMIT_COLUMN_SIZES_KEY = "window/commitDialogCommitColumnSizes"
+    _COMMIT_DIALOG_FILE_COLUMN_SIZES_KEY = "window/commitDialogFileColumnSizes"
     _MAX_RECENT_DIRECTORIES = 5
 
     def __init__(self, settings: QSettings | None = None) -> None:
@@ -96,6 +101,39 @@ class AppSettings:
 
     def save_right_splitter_sizes(self, sizes: list[int]) -> None:
         self._save_sizes(self._RIGHT_SPLITTER_SIZES_KEY, sizes)
+
+    def load_commit_dialog_size(self) -> tuple[int, int] | None:
+        sizes = self._load_sizes(self._COMMIT_DIALOG_SIZE_KEY)
+        if sizes is None or len(sizes) < 2:
+            return None
+        return sizes[0], sizes[1]
+
+    def save_commit_dialog_size(self, width: int, height: int) -> None:
+        self._save_sizes(self._COMMIT_DIALOG_SIZE_KEY, [width, height])
+
+    def load_commit_dialog_main_splitter_sizes(self) -> list[int] | None:
+        return self._load_sizes(self._COMMIT_DIALOG_MAIN_SPLITTER_SIZES_KEY)
+
+    def save_commit_dialog_main_splitter_sizes(self, sizes: list[int]) -> None:
+        self._save_sizes(self._COMMIT_DIALOG_MAIN_SPLITTER_SIZES_KEY, sizes)
+
+    def load_commit_dialog_top_splitter_sizes(self) -> list[int] | None:
+        return self._load_sizes(self._COMMIT_DIALOG_TOP_SPLITTER_SIZES_KEY)
+
+    def save_commit_dialog_top_splitter_sizes(self, sizes: list[int]) -> None:
+        self._save_sizes(self._COMMIT_DIALOG_TOP_SPLITTER_SIZES_KEY, sizes)
+
+    def load_commit_dialog_commit_column_sizes(self) -> list[int] | None:
+        return self._load_sizes(self._COMMIT_DIALOG_COMMIT_COLUMN_SIZES_KEY)
+
+    def save_commit_dialog_commit_column_sizes(self, sizes: list[int]) -> None:
+        self._save_sizes(self._COMMIT_DIALOG_COMMIT_COLUMN_SIZES_KEY, sizes)
+
+    def load_commit_dialog_file_column_sizes(self) -> list[int] | None:
+        return self._load_sizes(self._COMMIT_DIALOG_FILE_COLUMN_SIZES_KEY)
+
+    def save_commit_dialog_file_column_sizes(self, sizes: list[int]) -> None:
+        self._save_sizes(self._COMMIT_DIALOG_FILE_COLUMN_SIZES_KEY, sizes)
 
     def _load_sizes(self, key: str) -> list[int] | None:
         raw_value = self._settings.value(key, [])

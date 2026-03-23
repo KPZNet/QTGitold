@@ -6,9 +6,10 @@ import shutil
 import subprocess
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QBrush
+from PySide6.QtGui import QColor, QBrush, QCloseEvent
 from PySide6.QtWidgets import (
     QDialog,
+    QHeaderView,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -22,6 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.services.app_settings import AppSettings
 from app.services.repo_scanner import (
     GitBranch,
     GitRepository,
@@ -48,6 +50,7 @@ class CommitDialog(QDialog):
         super().__init__(parent)
         self._repository = repository
         self._branch = branch
+        self._settings = AppSettings()
         self._signals = _CommitWorkerSignals()
         self._signals.commit_done.connect(self._on_commit_done)
         self._signals.push_done.connect(self._on_push_done)
@@ -63,8 +66,11 @@ class CommitDialog(QDialog):
         self._push_button: QPushButton | None = None
         self._selected_commit_sha: str | None = None
         self._diff_windows: list[GitDiffViewerWindow] = []
+        self._main_splitter: QSplitter | None = None
+        self._top_splitter: QSplitter | None = None
 
         self._build_ui()
+        self._restore_window_state()
         self._load_files()
 
     def _build_ui(self) -> None:
@@ -77,12 +83,14 @@ class CommitDialog(QDialog):
         main_layout.addWidget(header)
 
         splitter = QSplitter(Qt.Orientation.Vertical, self)
+        self._main_splitter = splitter
 
         top_widget = QWidget(self)
         top_layout = QVBoxLayout(top_widget)
         top_layout.addWidget(QLabel("Commit rows and files"))
 
         top_splitter = QSplitter(Qt.Orientation.Horizontal, top_widget)
+        self._top_splitter = top_splitter
 
         left_widget = QWidget(top_widget)
         left_layout = QVBoxLayout(left_widget)
@@ -99,7 +107,8 @@ class CommitDialog(QDialog):
         self._commit_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self._commit_table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self._commit_table.verticalHeader().setVisible(False)
-        self._commit_table.horizontalHeader().setStretchLastSection(True)
+        self._commit_table.horizontalHeader().setStretchLastSection(False)
+        self._commit_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         self._commit_table.itemSelectionChanged.connect(self._handle_commit_selection_changed)
         left_layout.addWidget(self._commit_table)
 
@@ -114,7 +123,8 @@ class CommitDialog(QDialog):
         self._file_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._file_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self._file_table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
-        self._file_table.horizontalHeader().setStretchLastSection(True)
+        self._file_table.horizontalHeader().setStretchLastSection(False)
+        self._file_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         self._file_table.verticalHeader().setVisible(False)
         self._file_table.itemClicked.connect(self._handle_file_clicked)
         right_layout.addWidget(self._file_table)
@@ -157,6 +167,59 @@ class CommitDialog(QDialog):
         splitter.setSizes([380, 280])
 
         main_layout.addWidget(splitter, 1)
+
+    def _restore_window_state(self) -> None:
+        saved_size = self._settings.load_commit_dialog_size()
+        if saved_size is not None:
+            self.resize(saved_size[0], saved_size[1])
+
+        if self._main_splitter is not None:
+            main_sizes = self._settings.load_commit_dialog_main_splitter_sizes()
+            if main_sizes:
+                self._main_splitter.setSizes(main_sizes)
+
+        if self._top_splitter is not None:
+            top_sizes = self._settings.load_commit_dialog_top_splitter_sizes()
+            if top_sizes:
+                self._top_splitter.setSizes(top_sizes)
+
+        if self._commit_table is not None:
+            commit_col_sizes = self._settings.load_commit_dialog_commit_column_sizes()
+            if commit_col_sizes:
+                self._apply_column_sizes(self._commit_table, commit_col_sizes)
+
+        if self._file_table is not None:
+            file_col_sizes = self._settings.load_commit_dialog_file_column_sizes()
+            if file_col_sizes:
+                self._apply_column_sizes(self._file_table, file_col_sizes)
+
+    def _apply_column_sizes(self, table: QTableWidget, sizes: list[int]) -> None:
+        for col, size in enumerate(sizes):
+            if col >= table.columnCount():
+                break
+            if size > 0:
+                table.setColumnWidth(col, size)
+
+    def _save_window_state(self) -> None:
+        self._settings.save_commit_dialog_size(self.width(), self.height())
+
+        if self._main_splitter is not None:
+            self._settings.save_commit_dialog_main_splitter_sizes(self._main_splitter.sizes())
+
+        if self._top_splitter is not None:
+            self._settings.save_commit_dialog_top_splitter_sizes(self._top_splitter.sizes())
+
+        if self._commit_table is not None:
+            commit_col_sizes = [self._commit_table.columnWidth(col) for col in range(self._commit_table.columnCount())]
+            self._settings.save_commit_dialog_commit_column_sizes(commit_col_sizes)
+
+        if self._file_table is not None:
+            file_col_sizes = [self._file_table.columnWidth(col) for col in range(self._file_table.columnCount())]
+            self._settings.save_commit_dialog_file_column_sizes(file_col_sizes)
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        self._save_window_state()
+        super().closeEvent(event)
 
     def _append_status(self, text: str) -> None:
         if self._status_output is None:
