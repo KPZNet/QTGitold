@@ -145,6 +145,9 @@ class CommitListPanel(QFrame):
         self._table.clearSelection()
         self._commit_button.setEnabled(len(commits) > 0)
 
+    def set_commit_button_enabled(self, enabled: bool) -> None:
+        self._commit_button.setEnabled(enabled)
+
     def _handle_item_clicked(self, item: QTableWidgetItem) -> None:
         """Handle click on a table item to select the entire row."""
         if item is None:
@@ -537,12 +540,16 @@ class RightSplitPane(QSplitter):
             self._show_top_only_html(self._build_repository_details(repository))
             commits = self._recent_commit_rows_all_branches(repository.path, 30)
             context_label = f"{repository.name} - all branches (latest 30)"
+            active_branch = next(
+                (b for b in repository.local_branches if b.is_current), None
+            )
             self._selected_repository_path = repository.path
             self._selected_context_label = context_label
-            self._selected_repository = None
-            self._selected_branch = None
+            self._selected_repository = repository
+            self._selected_branch = active_branch
             self._commit_files_panel.show_files([], COMMIT_FILES_EMPTY_TEXT)
             self._commits_panel.show_commits(commits, context_label)
+            self._commits_panel.set_commit_button_enabled(active_branch is not None)
             commits_by_date = self._commit_frequency_data_all_branches(repository.path)
             self._commit_histogram_panel.show_histogram(commits_by_date)
             return
