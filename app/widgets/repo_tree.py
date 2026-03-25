@@ -60,7 +60,7 @@ class RepoTreeWidget(QWidget):
 
         self._repo_icon = self.style().standardIcon(QStyle.StandardPixmap.SP_DirIcon)
         self._active_branch_dirty_icon = self._create_left_arrow_icon("#1565c0")  # Blue left arrow
-        self._active_branch_dirty_ahead_icon = self._create_right_up_arrows_icon("#1565c0")  # Blue right and up arrows
+        self._active_branch_dirty_ahead_icon = self._create_left_up_arrows_icon("#1565c0")  # Blue left arrow + blue up arrow
         self._active_branch_dirty_behind_icon = self._create_left_down_arrows_icon("#1565c0", "#c62828")  # Blue left arrow + red down arrow
         self._active_branch_dirty_diverged_icon = self._create_left_up_down_arrows_icon("#1565c0", "#c62828")  # Blue left + blue up + red down
         self._active_branch_in_sync_icon = self._create_circle_icon("#2e7d32")  # Green circle
@@ -579,10 +579,11 @@ class RepoTreeWidget(QWidget):
 
         return QIcon(pixmap)
 
-    def _create_right_up_arrows_icon(self, color: str) -> QIcon:
-        """Create double up arrows icon with triangle tips (uncommitted changes + ahead).
+    def _create_left_up_arrows_icon(self, color: str) -> QIcon:
+        """Create a left arrow + up arrow icon (uncommitted changes + ahead).
 
-        Displays two vertical lines side by side with triangle arrow tips pointing up.
+        Left side: horizontal left arrow for local uncommitted changes.
+        Right side: vertical up arrow for local commits ahead of upstream.
         """
         icon_size = 14
         pixmap = QPixmap(icon_size, icon_size)
@@ -593,27 +594,27 @@ class RepoTreeWidget(QWidget):
         painter.setPen(QPen(QColor(color), 1.5))
         painter.setBrush(QBrush(QColor(color)))
 
-        shaft_top = 5
-        shaft_bottom = 11
-        tip_y = 2        # topmost point of arrowhead
-        arrow_half = 2   # half-width of arrowhead
+        center_y = icon_size // 2
+        left_tip_x = 1
+        left_base_x = 5
+        left_shaft_end = 6
+        left_arrow_half = 2
 
-        # Left vertical line at x=4
-        left_x = 4
-        painter.drawLine(left_x, shaft_bottom, left_x, shaft_top)
-        # Triangle arrowhead pointing up
+        painter.drawLine(left_shaft_end, center_y, left_base_x, center_y)
         painter.setPen(QPen(Qt.PenStyle.NoPen))
         painter.drawPolygon(QPolygon([
-            QPoint(left_x, tip_y),
-            QPoint(left_x - arrow_half, shaft_top),
-            QPoint(left_x + arrow_half, shaft_top),
+            QPoint(left_tip_x, center_y),
+            QPoint(left_base_x, center_y - left_arrow_half),
+            QPoint(left_base_x, center_y + left_arrow_half),
         ]))
 
-        # Right vertical line at x=10
+        shaft_top = 5
+        shaft_bottom = 11
+        tip_y = 2
+        arrow_half = 2
         right_x = 10
         painter.setPen(QPen(QColor(color), 1.5))
         painter.drawLine(right_x, shaft_bottom, right_x, shaft_top)
-        # Triangle arrowhead pointing up
         painter.setPen(QPen(Qt.PenStyle.NoPen))
         painter.drawPolygon(QPolygon([
             QPoint(right_x, tip_y),
