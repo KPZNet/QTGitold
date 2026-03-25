@@ -1023,6 +1023,9 @@ class MainWindow(QMainWindow):
         if self._clean_action is not None:
             self._clean_action.setEnabled(False)
 
+        with self._pull_results_lock:
+            self._pull_results.clear()
+
         remaining = [len(repos_with_upstream)]
         remaining_lock = threading.Lock()
 
@@ -1047,6 +1050,46 @@ class MainWindow(QMainWindow):
             )
             thread.start()
 
+    def _show_pull_error_dialog(self, title: str, message: str, detail: str) -> None:
+        """Show a fixed-size pull-error dialog with a scrollable detail area."""
+        dlg = QDialog(self)
+        dlg.setWindowTitle(title)
+        dlg.setMinimumSize(660, 420)
+        dlg.resize(660, 420)
+
+        layout = QVBoxLayout(dlg)
+        layout.setSpacing(10)
+        layout.setContentsMargins(16, 16, 16, 16)
+
+        # Icon + message row
+        icon_label = QLabel()
+        icon_label.setPixmap(
+            self.style().standardIcon(
+                self.style().StandardPixmap.SP_MessageBoxWarning
+            ).pixmap(32, 32)
+        )
+        msg_label = QLabel(message)
+        msg_label.setWordWrap(True)
+        msg_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+
+        header = QHBoxLayout()
+        header.setSpacing(12)
+        header.addWidget(icon_label, 0, Qt.AlignmentFlag.AlignTop)
+        header.addWidget(msg_label, 1)
+        layout.addLayout(header)
+
+        # Scrollable detail area
+        text_edit = QPlainTextEdit(detail)
+        text_edit.setReadOnly(True)
+        text_edit.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        layout.addWidget(text_edit, 1)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok)
+        buttons.accepted.connect(dlg.accept)
+        layout.addWidget(buttons)
+
+        dlg.exec()
+
     def _on_pull_all_complete(self) -> None:
         if self._pull_all_action is not None:
             self._pull_all_action.setEnabled(True)
@@ -1058,14 +1101,29 @@ class MainWindow(QMainWindow):
             results = list(self._pull_results)
 
         success_count = sum(1 for r in results if r.success)
-        fail_count = len(results) - success_count
+        failures = [r for r in results if not r.success]
+        fail_count = len(failures)
         if fail_count == 0:
             self.statusBar().showMessage(
                 f"Pull All complete: {success_count} repositories updated successfully."
             )
         else:
             self.statusBar().showMessage(
-                f"Pull All complete: {success_count} succeeded, {fail_count} failed. Check tree for details."
+                f"Pull All complete: {success_count} succeeded, {fail_count} failed."
+            )
+            failure_lines = [
+                f"{r.repository.name}: {(r.error or r.output or 'unknown error').splitlines()[0]}"
+                for r in failures
+            ]
+            full_details = "\n\n".join(
+                f"{r.repository.name}:\n{r.error or r.output or 'unknown error'}"
+                for r in failures
+            )
+            self._show_pull_error_dialog(
+                title="Pull All \u2014 Some Repositories Failed",
+                message=f"{fail_count} repositor{'y' if fail_count == 1 else 'ies'} failed to pull:\n"
+                        + "\n".join(failure_lines),
+                detail=full_details,
             )
 
         # Refresh tree so sync indicators are up-to-date after pulls.
@@ -1113,10 +1171,18 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(
                 f"{result.repository.name}: pull complete — {summary}"
             )
+            self._repo_tree.set_pull_status(result.repository.path, "✓ Pulled")
         else:
-            err_summary = (result.error or result.output or "unknown error").splitlines()[0]
+            error = result.error or result.output or "Unknown pull error"
+            err_summary = error.splitlines()[0]
             self.statusBar().showMessage(
                 f"{result.repository.name}: pull failed — {err_summary}"
+            )
+            self._repo_tree.set_pull_status(result.repository.path, "\u2717 Failed")
+            self._show_pull_error_dialog(
+                title="Pull Failed",
+                message=f"Could not pull '{result.repository.name}'.",
+                detail=error,
             )
 
         if self._pull_all_action is not None:
