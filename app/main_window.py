@@ -384,7 +384,6 @@ class MainWindow(QMainWindow):
             return
 
         target_branch = branch.name
-        matching_repositories = 0
         switched_count = 0
         already_active_count = 0
         failures: list[str] = []
@@ -396,14 +395,13 @@ class MainWindow(QMainWindow):
                 (candidate for candidate in candidate_repo.local_branches if candidate.name == target_branch),
                 None,
             )
-            if matching_branch is None:
-                continue
-
-            matching_repositories += 1
-            if matching_branch.is_current:
+            
+            # If the branch is already current, skip it
+            if matching_branch is not None and matching_branch.is_current:
                 already_active_count += 1
                 continue
 
+            # Attempt to checkout the branch in this repository
             result = checkout_branch(candidate_repo, target_branch)
             if result.success:
                 switched_count += 1
@@ -413,12 +411,6 @@ class MainWindow(QMainWindow):
             failures.append(
                 f"{candidate_repo.name} ({candidate_repo.path}): {error}"
             )
-
-        if matching_repositories == 0:
-            self.statusBar().showMessage(
-                f"No repositories contain branch '{target_branch}'."
-            )
-            return
 
         if failures:
             self.statusBar().showMessage(
